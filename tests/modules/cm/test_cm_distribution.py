@@ -266,6 +266,6 @@ class TestCMPerformanceOracleConfig:
     def test_class_attributes__cm_oracle__consensus_version_five(self):
         assert CMPerformanceOracle.COMPATIBLE_CONSENSUS_VERSION == 5
 
-    def test_class_attributes__csm_oracles__consensus_version_four(self):
+    def test_class_attributes__csm_oracles__consensus_version_five(self):
         for oracle in (CSPerformanceOracle, CSM0x02PerformanceOracle):
-            assert oracle.COMPATIBLE_CONSENSUS_VERSION == 4
+            assert oracle.COMPATIBLE_CONSENSUS_VERSION == 5

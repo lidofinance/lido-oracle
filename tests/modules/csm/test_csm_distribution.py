@@ -1896,6 +1896,7 @@ def test_distribution__validator_slashed_only_in_child_state__counted_without_st
             perf_coeffs=PerformanceCoefficients(),
         )
     )
+    w3.staking_module.get_fee_share_discount = Mock(return_value=0)
     state = State(*frame, epochs_per_frame=32)
     state.data = {
         frame: NetworkDuties(
