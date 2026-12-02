@@ -2339,8 +2339,9 @@ class TestActiveRebalancing:
     def test_allocate_active_rebalancing__fwr_with_incoming_consolidation__weighs_stake_it_removes(
         self, iterator, rate_limit_eth, expected_fwrs
     ):
-        # Arrange: operator 1 holds two 32 ETH validators, each the target of a 2016 ETH consolidation.
-        # Neither has PWR headroom, and an FWR exits the incoming balance too: 2048 ETH of stake each.
+        # Arrange: operator 1 holds two 32 ETH validators, each the target of a 2016 ETH consolidation
+        # from a Lido validator. Neither has PWR headroom, and an FWR exits the incoming balance too:
+        # 2048 ETH of stake each.
         validators = [
             LidoValidatorFactory.build(
                 index=index,
@@ -2358,6 +2359,7 @@ class TestActiveRebalancing:
             for index in (3, 5)
         ]
         setup_cmv2_operators(iterator, {1: (validators, 1), 2: ([], 1), 3: ([], 1)})
+        iterator.lido_validator_indices = frozenset({103, 105})
         stake = Gwei(2 * 2048 * ETH)
         iterator.node_operators_stats[gid_of(1)].total_stake = stake
         iterator.node_operators_stats[gid_of(1)].predictable_balance = stake
@@ -2396,6 +2398,56 @@ class TestActiveRebalancing:
         assert steps == []
         assert iterator._get_current_stake(gid_of(1)) == Gwei(900 * ETH)
         assert iterator.exitable_validators[gid_of(1)] == []
+
+    @pytest.mark.parametrize(
+        ("source_is_lido", "expected_stakes_eth"),
+        [
+            # The source owner can still cancel by getting the source slashed, so nothing is counted yet.
+            pytest.param(False, (1000, 1000), id="outside_source__not_counted"),
+            # The stake moves from the source's operator to the target's, capped at 2048 ETH on the target.
+            pytest.param(True, (968 + 2048, 1000), id="lido_source__moves_stake"),
+        ],
+    )
+    def test_allocate_active_rebalancing__incoming_consolidation__counts_only_lido_sources(
+        self, iterator, source_is_lido, expected_stakes_eth
+    ):
+        # Arrange: A and B hold 1000 ETH each. A 2048 ETH source consolidates into A's 32 ETH validator.
+        source = LidoValidatorFactory.build(
+            index=9,
+            balance=Gwei(2048 * ETH),
+            validator=make_validator(9, 2048).validator,
+            consolidating_as_source=Mock(),
+        )
+        target = LidoValidatorFactory.build(
+            index=1,
+            balance=Gwei(32 * ETH),
+            validator=make_validator(1, 32).validator,
+            consolidating_as_target=[
+                ConsolidationRequest(
+                    source_index=source.index,
+                    target_index=1,
+                    amount=Gwei(2048 * ETH),
+                    source_withdrawable_epoch=EpochNumber(500),
+                )
+            ],
+        )
+        b = [make_validator(3, 1000)] + ([source] if source_is_lido else [])
+        setup_cmv2_operators(iterator, {1: ([], 1), 2: ([], 1)})
+        iterator.w3.lido_validators.get_lido_validators_by_node_operators = Mock(
+            return_value={gid_of(1): [target, make_validator(2, 968)], gid_of(2): b}
+        )
+        iterator.lvs.get_in_flight_withdrawals = Mock(return_value=InFlightWithdrawals())
+        iterator._prepare_validator_stats()
+        iterator._calculate_current_cl_balance()
+        enable_rebalancing(iterator, rate_limit_eth=640)
+
+        # Act
+        stakes = tuple(iterator._get_current_stake(gid_of(no_id)) for no_id in (1, 2))
+        steps = iterator.allocate_active_rebalancing()
+
+        # Assert
+        assert stakes == tuple(Gwei(eth * ETH) for eth in expected_stakes_eth)
+        assert bool(steps) == source_is_lido
 
     def test_allocate_active_rebalancing__fwr_replaces_report_pwrs__counts_only_the_rest(self, iterator):
         # Arrange: operator 1 has one 100 ETH validator, operators 2 and 3 no stake. PWRs of 32 + 32 + 4 ETH
