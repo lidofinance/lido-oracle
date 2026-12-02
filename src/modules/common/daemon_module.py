@@ -5,9 +5,10 @@ from abc import ABC, abstractmethod
 from contextlib import AbstractContextManager
 
 from timeout_decorator import timeout
+from web3.eth import Eth
 
 from src import variables
-from src.metrics.healthcheck_server import pulse
+from src.metrics.healthcheck_server import mark_ready, pulse
 from src.metrics.prometheus.basic import (
     CYCLE_COUNT,
     LAST_CYCLE_TIMESTAMP,
@@ -33,14 +34,16 @@ class DaemonModule(ABC):
     - Timeout management
     """
 
-    def __init__(self, cc: ConsensusClient, **kwargs) -> None:
+    def __init__(self, cc: ConsensusClient, el: Eth, **kwargs) -> None:
         super().__init__(**kwargs)
         self._cc = cc
+        self._el = el
         self._slot_threshold = SlotNumber(0)
 
     def run_as_daemon(self):
         """Starts module in daemon mode with infinite loop"""
         logger.info({'msg': 'Run module as daemon.'})
+        mark_ready()
         while True:
             logger.debug({'msg': 'Startup new cycle.'})
             self.cycle_handler()
@@ -91,7 +94,7 @@ class DaemonModule(ABC):
 
     def _receive_last_finalized_slot(self) -> BlockStamp:
         """Gets last finalized BlockStamp"""
-        return get_blockstamp_by_state(self.cc, 'finalized')
+        return get_blockstamp_by_state(self.cc, 'finalized', self._el)
 
     def run_cycle(self, last_finalized_blockstamp: BlockStamp):
         """Base logic for daemon module cycle execution"""
