@@ -174,6 +174,7 @@ class ValidatorExitIterator:
     node_operators_stats: dict[NodeOperatorGlobalIndex, NodeOperatorStats]
     exitable_validators: dict[NodeOperatorGlobalIndex, list[LidoValidator]]
     staked_validators: dict[NodeOperatorGlobalIndex, list[LidoValidator]]
+    lido_validator_indices: frozenset[ValidatorIndex]
 
     cm_v2_id: StakingModuleId
 
@@ -203,6 +204,7 @@ class ValidatorExitIterator:
         self.node_operators_stats: dict[NodeOperatorGlobalIndex, NodeOperatorStats] = {}
         self.exitable_validators: dict[NodeOperatorGlobalIndex, list[LidoValidator]] = {}
         self.staked_validators: dict[NodeOperatorGlobalIndex, list[LidoValidator]] = {}
+        self.lido_validator_indices: frozenset[ValidatorIndex] = frozenset()
         self.first_activation_epoch: dict[NodeOperatorGlobalIndex, EpochNumber] = {}
         self._in_flight_pwr_by_gid: dict[NodeOperatorGlobalIndex, Gwei] | None = None
 
@@ -244,6 +246,7 @@ class ValidatorExitIterator:
     def _prepare_validator_stats(self):
         lido_validators = self.w3.lido_validators.get_lido_validators_by_node_operators(self.blockstamp)
         self.in_flight = self.lvs.get_in_flight_withdrawals(self.blockstamp)
+        self.lido_validator_indices = frozenset(v.index for vs in lido_validators.values() for v in vs)
         for gid, validators_list in lido_validators.items():
             self.staked_validators[gid] = sorted(
                 filter(self._is_validator_staked, validators_list), key=lambda v: v.index
@@ -271,7 +274,7 @@ class ValidatorExitIterator:
 
             # Calculate predictable effective balance by each NO
             for v in validators:
-                validator_predictable_balance = get_predictable_inbound_balance(v)
+                validator_predictable_balance = self._predictable_stake(v)
 
                 # --- Update lido stats ---
                 self.total_lido_predictable_balance += validator_predictable_balance
@@ -753,7 +756,14 @@ class ValidatorExitIterator:
 
     def _fwr_stake_removed(self, validator: LidoValidator) -> Gwei:
         """This report's PWRs for the validator are already removed; the FWR replaces them."""
-        return Gwei(max(0, get_predictable_inbound_balance(validator) - self._report_pwr_amount(validator)))
+        return Gwei(max(0, self._predictable_stake(validator) - self._report_pwr_amount(validator)))
+
+    def _predictable_stake(self, validator: LidoValidator) -> Gwei:
+        """
+        A Lido source has already left its operator's stake. An outside source can still cancel
+        its consolidation by getting slashed, so it counts only after it lands.
+        """
+        return get_predictable_inbound_balance(validator, self.lido_validator_indices)
 
     # --- Allocation ---
     def _allocate(self, gid: NodeOperatorGlobalIndex, validator: LidoValidator, amount: Gwei) -> WithdrawalStep | None:
