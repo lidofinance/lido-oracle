@@ -330,7 +330,10 @@ class ConsensusClient(HTTPProvider):
         )
         if not isinstance(data, dict):
             raise ValueError("Expected mapping response from getStateValidator")
-        return Validator.from_response(**data)
+        validator = Validator.from_response(**data)
+        if validator.index != validator_id:
+            raise InconsistentData(f"Requested validator {validator_id}, got {validator.index}")
+        return validator
 
     def _get_state_by_state_id(self, state_id: StateRoot | SlotNumber) -> dict:
         data, _ = self._get(
