@@ -95,7 +95,6 @@ class AccountingProcessingState:
 @dataclass
 class OracleReportLimits:
     exited_eth_amount_per_day_limit: int
-    appeared_eth_amount_per_day_limit: int
     annual_cl_rebase_increase_soft_bp_limit: int
     simulated_share_rate_deviation_bp_limit: int
     max_balance_exit_requested_per_report_in_eth: int
