@@ -47,7 +47,7 @@ class CuratedModuleContracts(StakingModuleContracts):
             ),
         )
 
-        # TODO: probe-based discovery is a stopgap, a cleaner way to locate CustomFeeRegistry is needed
+        # No contract exposes the CustomFeeRegistry address, so it is recognised among providers by its discount step.
         registries: list[CustomFeeRegistryContract] = []
         for provider_address in meta_registry.get_weight_boost_providers(block_hash):
             candidate = cast(
