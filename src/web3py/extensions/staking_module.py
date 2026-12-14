@@ -81,7 +81,8 @@ class StakingModuleContracts(Module):
         perf_leeway_data = self.params.get_performance_leeway_data(curve_id, blockstamp.block_hash)
         reward_share_data = self.params.get_reward_share_data(curve_id, blockstamp.block_hash)
         strikes_params = self.params.get_strikes_params(curve_id, blockstamp.block_hash)
-        return CurveParams(perf_coeffs, perf_leeway_data, reward_share_data, strikes_params)
+        liveness_threshold_bp = self.params.get_liveness_threshold(curve_id, blockstamp.block_hash)
+        return CurveParams(perf_coeffs, perf_leeway_data, reward_share_data, strikes_params, liveness_threshold_bp)
 
     def _load_contracts(self) -> None:
         last_error = None
