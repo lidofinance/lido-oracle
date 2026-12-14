@@ -7,10 +7,10 @@ from dataclasses import asdict, dataclass, field
 from eth_typing import HexStr
 
 from src.constants import (
-    DOUBLE_STRIKE_ATTESTATION_PERF,
     EFFECTIVE_BALANCE_INCREMENT,
     MAX_EFFECTIVE_BALANCE_ELECTRA,
     MIN_ACTIVATION_BALANCE,
+    TOTAL_BASIS_POINTS,
 )
 from src.modules.oracles.staking_modules.common.helpers.last_report import LastReport
 from src.modules.oracles.staking_modules.common.log import FramePerfLog, Logs, OperatorFrameSummary
@@ -204,6 +204,7 @@ class Distribution:
 
             curve_params = self.w3.staking_module.get_curve_params(no_id, blockstamp)
             log_operator.performance_coefficients = curve_params.perf_coeffs
+            liveness_threshold = curve_params.liveness_threshold_bp / TOTAL_BASIS_POINTS
 
             # Sort from biggest to smallest balance and by index from oldest to newest.
             active_validators.sort(
@@ -211,7 +212,7 @@ class Distribution:
             )
             numbered_validators = enumerate(active_validators, 1)
             for key_number, validator in numbered_validators:
-                key_threshold = max(network_perf - curve_params.perf_leeway_data.get_for(key_number), 0)
+                key_performance_threshold = max(network_perf - curve_params.perf_leeway_data.get_for(key_number), 0)
                 key_reward_share = curve_params.reward_share_data.get_for(key_number)
 
                 duties = self.state.get_validator_duties(frame, validator.index)
@@ -219,11 +220,12 @@ class Distribution:
                 validator_duties_outcome = self.get_validator_duties_outcome(
                     validator,
                     duties,
-                    key_threshold,
-                    key_reward_share,
-                    curve_params.perf_coeffs,
-                    log_operator,
-                    frame,
+                    performance_threshold=key_performance_threshold,
+                    liveness_threshold=liveness_threshold,
+                    reward_share=key_reward_share,
+                    perf_coeffs=curve_params.perf_coeffs,
+                    log_operator=log_operator,
+                    frame=frame,
                 )
                 if validator_duties_outcome.strikes:
                     frame_strikes[(no_id, validator.pubkey)] = validator_duties_outcome.strikes
@@ -260,7 +262,9 @@ class Distribution:
     def get_validator_duties_outcome(
         validator: LidoValidator,
         duties: ValidatorDuties,
-        threshold: float,
+        *,
+        performance_threshold: float,
+        liveness_threshold: float,
         reward_share: float,
         perf_coeffs: PerformanceCoefficients,
         log_operator: OperatorFrameSummary,
@@ -280,12 +284,12 @@ class Distribution:
             # It means that validator was active during the frame and got slashed and didn't meet the exit
             # epoch, so we should not count such validator for operator's share.
             log_validator.slashed = True
-            strikes = 1 if threshold > 0 else 0
-            return ValidatorDutiesOutcome(participation_share=0, rebate_share=0, strikes=strikes)
+            # No strike either: a slashed key is reported as withdrawn right away, so a strike has no effect on it.
+            return ValidatorDutiesOutcome(participation_share=0, rebate_share=0, strikes=0)
 
         performance = perf_coeffs.calc_performance(duties)
 
-        log_validator.threshold = threshold
+        log_validator.threshold = performance_threshold
         log_validator.reward_share = reward_share
         log_validator.performance = performance
         log_validator.attestation_duty = duties.attestation
@@ -305,7 +309,7 @@ class Distribution:
 
         log_validator.participation_share_multiplier = participation_share_multiplier
 
-        if performance >= threshold:
+        if performance >= performance_threshold:
             #
             #  - Count of assigned attestations used as a metrics of time the validator was active in the current frame.
             #  - Reward share is a share of the operator's reward the validator should get, and
@@ -330,16 +334,18 @@ class Distribution:
         return ValidatorDutiesOutcome(
             participation_share=0,
             rebate_share=0,
-            strikes=Distribution.calc_bad_performance_strikes(validator, duties.attestation, frame),
+            strikes=Distribution.calc_bad_performance_strikes(validator, duties.attestation, frame, liveness_threshold),
         )
 
     @staticmethod
-    def calc_bad_performance_strikes(validator: LidoValidator, attestation: DutyAccumulator, frame: Frame) -> int:
+    def calc_bad_performance_strikes(
+        validator: LidoValidator, attestation: DutyAccumulator, frame: Frame, liveness_threshold: float
+    ) -> int:
         l_epoch, r_epoch = frame
         was_active_whole_frame = (
             validator.validator.activation_epoch <= l_epoch and validator.validator.exit_epoch > r_epoch
         )
-        if was_active_whole_frame and attestation.perf < DOUBLE_STRIKE_ATTESTATION_PERF:
+        if was_active_whole_frame and attestation.perf < liveness_threshold:
             return 2
         return 1
 

@@ -11,7 +11,6 @@ from hexbytes import HexBytes
 from web3.types import Wei
 
 from src.constants import (
-    DOUBLE_STRIKE_ATTESTATION_PERF,
     EFFECTIVE_BALANCE_INCREMENT,
     MIN_ACTIVATION_BALANCE,
     TOTAL_BASIS_POINTS,
@@ -80,6 +79,7 @@ def make_state() -> State:
                     perf_leeway_data=...,
                     reward_share_data=...,
                     perf_coeffs=...,
+                    liveness_threshold_bp=0,
                 )
             ),
             [ReferenceBlockStampFactory.build(ref_epoch=31)],
@@ -111,6 +111,7 @@ def make_state() -> State:
                     perf_leeway_data=...,
                     reward_share_data=...,
                     perf_coeffs=...,
+                    liveness_threshold_bp=0,
                 )
             ),
             [ReferenceBlockStampFactory.build(ref_epoch=31)],
@@ -148,6 +149,7 @@ def make_state() -> State:
                     perf_leeway_data=...,
                     reward_share_data=...,
                     perf_coeffs=...,
+                    liveness_threshold_bp=0,
                 )
             ),
             [
@@ -213,6 +215,7 @@ def make_state() -> State:
                     perf_leeway_data=...,
                     reward_share_data=...,
                     perf_coeffs=...,
+                    liveness_threshold_bp=0,
                 )
             ),
             [ReferenceBlockStampFactory.build(ref_epoch=31)],
@@ -250,6 +253,7 @@ def make_state() -> State:
                     perf_leeway_data=...,
                     reward_share_data=...,
                     perf_coeffs=...,
+                    liveness_threshold_bp=0,
                 )
             ),
             [
@@ -442,6 +446,7 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                     perf_leeway_data=Mock(get_for=Mock(return_value=0.1)),
                     reward_share_data=Mock(get_for=Mock(return_value=1)),
                     perf_coeffs=PerformanceCoefficients(),
+                    liveness_threshold_bp=0,
                 )
             ),
             # Expected:
@@ -522,6 +527,7 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                     perf_leeway_data=Mock(get_for=Mock(return_value=0.1)),
                     reward_share_data=Mock(get_for=Mock(return_value=1)),
                     perf_coeffs=PerformanceCoefficients(),
+                    liveness_threshold_bp=0,
                 )
             ),
             # Expected:
@@ -610,6 +616,7 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                     perf_leeway_data=Mock(get_for=Mock(return_value=1)),
                     reward_share_data=Mock(get_for=Mock(return_value=1)),
                     perf_coeffs=PerformanceCoefficients(),
+                    liveness_threshold_bp=0,
                 )
             ),
             # Expected:
@@ -689,6 +696,7 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                     perf_leeway_data=Mock(get_for=Mock(return_value=1)),
                     reward_share_data=Mock(get_for=Mock(return_value=1)),
                     perf_coeffs=PerformanceCoefficients(),
+                    liveness_threshold_bp=0,
                 )
             ),
             # Expected:
@@ -758,6 +766,7 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                     perf_leeway_data=Mock(get_for=Mock(return_value=1)),
                     reward_share_data=Mock(get_for=Mock(return_value=1)),
                     perf_coeffs=PerformanceCoefficients(),
+                    liveness_threshold_bp=0,
                 )
             ),
             # Expected:
@@ -841,10 +850,7 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                     LidoValidatorFactory.build(
                         index=ValidatorIndex(4),
                         validator=ValidatorStateFactory.build(
-                            slashed=False,
-                            pubkey="0x04",
-                            effective_balance=MIN_ACTIVATION_BALANCE,
-                            activation_epoch=EpochNumber(22),
+                            slashed=False, pubkey="0x04", effective_balance=MIN_ACTIVATION_BALANCE
                         ),
                     ),
                 ],
@@ -853,10 +859,7 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                     LidoValidatorFactory.build(
                         index=ValidatorIndex(5),
                         validator=ValidatorStateFactory.build(
-                            slashed=False,
-                            pubkey="0x05",
-                            effective_balance=MIN_ACTIVATION_BALANCE,
-                            activation_epoch=EpochNumber(22),
+                            slashed=False, pubkey="0x05", effective_balance=MIN_ACTIVATION_BALANCE
                         ),
                     ),
                 ],
@@ -932,6 +935,7 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                             [KeyNumberValueInterval(1, 10000), KeyNumberValueInterval(2, 9000)]
                         ),
                         perf_coeffs=PerformanceCoefficients(attestations_weight=1, blocks_weight=0, sync_weight=0),
+                        liveness_threshold_bp=0,
                     ),
                 }.get(
                     no_id,
@@ -940,6 +944,7 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                         perf_leeway_data=Mock(get_for=Mock(return_value=0.1)),
                         reward_share_data=Mock(get_for=Mock(return_value=1)),
                         perf_coeffs=PerformanceCoefficients(),
+                        liveness_threshold_bp=0,
                     ),
                 ),
             ),
@@ -956,7 +961,6 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
             3,
             # Strikes
             {
-                (NodeOperatorId(1), HexBytes('0x02')): 1,  # Slashed
                 (NodeOperatorId(2), HexBytes('0x04')): 1,  # Below threshold
                 (NodeOperatorId(3), HexBytes('0x05')): 1,  # Below threshold
             },
@@ -986,7 +990,6 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                                     ),
                                     ValidatorIndex(2): ValidatorFrameSummary(
                                         slashed=True,
-                                        strikes=1,
                                     ),
                                 },
                             ),
@@ -1092,6 +1095,7 @@ def test_calculate_distribution_handles_invalid_distribution_in_total():
                     perf_leeway_data=Mock(get_for=Mock(return_value=0.1)),
                     reward_share_data=Mock(get_for=Mock(return_value=1)),
                     perf_coeffs=PerformanceCoefficients(),
+                    liveness_threshold_bp=0,
                 )
             ),
             # Expected:
@@ -1434,7 +1438,7 @@ def test_get_frame_state_blockstamp__missed_first_gloas_ref_slot__uses_pre_fork_
             True,
             0.5,
             1,
-            ValidatorDutiesOutcome(participation_share=0, rebate_share=0, strikes=1),
+            ValidatorDutiesOutcome(participation_share=0, rebate_share=0, strikes=0),
         ),
         (
             ValidatorDuties(
@@ -1460,11 +1464,12 @@ def test_process_validator_duty(validator_duties, is_slashed, threshold, reward_
     outcome = Distribution.get_validator_duties_outcome(
         validator,
         validator_duties,
-        threshold,
-        reward_share,
-        PerformanceCoefficients(),
-        log_operator,
-        (EpochNumber(0), EpochNumber(31)),
+        performance_threshold=threshold,
+        liveness_threshold=0,
+        reward_share=reward_share,
+        perf_coeffs=PerformanceCoefficients(),
+        log_operator=log_operator,
+        frame=(EpochNumber(0), EpochNumber(31)),
     )
 
     assert outcome == expected_outcome
@@ -1754,11 +1759,12 @@ def test_get_validator_duties_outcome_scales_by_effective_balance(multiplier: in
     outcome = Distribution.get_validator_duties_outcome(
         validator,
         duties,
-        threshold,
-        reward_share,
-        PerformanceCoefficients(),
-        log_operator,
-        (EpochNumber(0), EpochNumber(31)),
+        performance_threshold=threshold,
+        liveness_threshold=0,
+        reward_share=reward_share,
+        perf_coeffs=PerformanceCoefficients(),
+        log_operator=log_operator,
+        frame=(EpochNumber(0), EpochNumber(31)),
     )
 
     expected_assigned = 10 * MIN_ACTIVATION_BALANCE * multiplier // EFFECTIVE_BALANCE_INCREMENT
@@ -1796,6 +1802,7 @@ def test_calculate_distribution_in_frame_assigns_keys_by_sorted_order():
             perf_leeway_data=Mock(get_for=Mock(return_value=0.0)),
             reward_share_data=reward_share_data,
             perf_coeffs=PerformanceCoefficients(attestations_weight=1, blocks_weight=0, sync_weight=0),
+            liveness_threshold_bp=0,
         )
     )
 
@@ -1901,6 +1908,7 @@ def test_distribution__validator_slashed_only_in_child_state__counted_without_st
             perf_leeway_data=Mock(get_for=Mock(return_value=0.1)),
             reward_share_data=Mock(get_for=Mock(return_value=1)),
             perf_coeffs=PerformanceCoefficients(),
+            liveness_threshold_bp=0,
         )
     )
     state = State(*frame, epochs_per_frame=32)
@@ -1933,31 +1941,37 @@ class TestCalcBadPerformanceStrikes:
         return validator
 
     @pytest.mark.unit
-    def test_calc_bad_performance_strikes__perf_below_double_strike_perf__returns_two(self, validator):
+    def test_calc_bad_performance_strikes__perf_below_liveness_threshold__returns_two(self, validator):
         attestation = DutyAccumulator(assigned=100, included=24)
 
-        assert Distribution.calc_bad_performance_strikes(validator, attestation, self.frame) == 2
+        assert Distribution.calc_bad_performance_strikes(validator, attestation, self.frame, 0.25) == 2
 
     @pytest.mark.unit
-    def test_calc_bad_performance_strikes__perf_equals_double_strike_perf__returns_one(self, validator):
+    def test_calc_bad_performance_strikes__perf_equals_liveness_threshold__returns_one(self, validator):
         attestation = DutyAccumulator(assigned=100, included=25)
-        assert attestation.perf == DOUBLE_STRIKE_ATTESTATION_PERF
+        assert attestation.perf == 0.25
 
-        assert Distribution.calc_bad_performance_strikes(validator, attestation, self.frame) == 1
+        assert Distribution.calc_bad_performance_strikes(validator, attestation, self.frame, 0.25) == 1
+
+    @pytest.mark.unit
+    def test_calc_bad_performance_strikes__zero_liveness_threshold_and_zero_perf__returns_one(self, validator):
+        attestation = DutyAccumulator(assigned=100, included=0)
+
+        assert Distribution.calc_bad_performance_strikes(validator, attestation, self.frame, 0) == 1
 
     @pytest.mark.unit
     def test_calc_bad_performance_strikes__activated_after_frame_start__returns_one(self, validator):
         validator.validator.activation_epoch = EpochNumber(11)
         attestation = DutyAccumulator(assigned=100, included=0)
 
-        assert Distribution.calc_bad_performance_strikes(validator, attestation, self.frame) == 1
+        assert Distribution.calc_bad_performance_strikes(validator, attestation, self.frame, 0.25) == 1
 
     @pytest.mark.unit
     def test_calc_bad_performance_strikes__exited_within_frame__returns_one(self, validator):
         validator.validator.exit_epoch = EpochNumber(20)
         attestation = DutyAccumulator(assigned=100, included=0)
 
-        assert Distribution.calc_bad_performance_strikes(validator, attestation, self.frame) == 1
+        assert Distribution.calc_bad_performance_strikes(validator, attestation, self.frame, 0.25) == 1
 
 
 class TestGetValidatorDutiesOutcomeStrikes:
@@ -1983,31 +1997,111 @@ class TestGetValidatorDutiesOutcomeStrikes:
         duties = ValidatorDuties(attestation=DutyAccumulator(assigned=100, included=10), proposal=None, sync=None)
 
         outcome = Distribution.get_validator_duties_outcome(
-            validator, duties, 0.1, 1, PerformanceCoefficients(), log_operator, self.frame
+            validator,
+            duties,
+            performance_threshold=0.1,
+            liveness_threshold=0.25,
+            reward_share=1,
+            perf_coeffs=PerformanceCoefficients(),
+            log_operator=log_operator,
+            frame=self.frame,
         )
 
         assert outcome.strikes == 0
 
     @pytest.mark.unit
-    def test_get_validator_duties_outcome__slashed_below_threshold__one_strike(self, validator, log_operator):
+    def test_get_validator_duties_outcome__slashed__no_strikes(self, validator, log_operator):
         validator.validator.slashed = True
         duties = ValidatorDuties(attestation=DutyAccumulator(assigned=100, included=0), proposal=None, sync=None)
 
         outcome = Distribution.get_validator_duties_outcome(
-            validator, duties, 0.5, 1, PerformanceCoefficients(), log_operator, self.frame
+            validator,
+            duties,
+            performance_threshold=0.5,
+            liveness_threshold=0.25,
+            reward_share=1,
+            perf_coeffs=PerformanceCoefficients(),
+            log_operator=log_operator,
+            frame=self.frame,
         )
 
-        assert outcome.strikes == 1
+        assert outcome.strikes == 0
 
     @pytest.mark.unit
     def test_get_validator_duties_outcome__bad_performance_whole_frame__two_strikes(self, validator, log_operator):
         duties = ValidatorDuties(attestation=DutyAccumulator(assigned=100, included=10), proposal=None, sync=None)
 
         outcome = Distribution.get_validator_duties_outcome(
-            validator, duties, 0.5, 1, PerformanceCoefficients(), log_operator, self.frame
+            validator,
+            duties,
+            performance_threshold=0.5,
+            liveness_threshold=0.25,
+            reward_share=1,
+            perf_coeffs=PerformanceCoefficients(),
+            log_operator=log_operator,
+            frame=self.frame,
         )
 
         assert outcome.strikes == 2
+
+    @pytest.mark.unit
+    def test_get_validator_duties_outcome__attestations_below_liveness_proposal_lifts_performance__two_strikes(
+        self, validator, log_operator
+    ):
+        duties = ValidatorDuties(
+            attestation=DutyAccumulator(assigned=32, included=6),
+            proposal=DutyAccumulator(assigned=1, included=1),
+            sync=None,
+        )
+
+        outcome = Distribution.get_validator_duties_outcome(
+            validator,
+            duties,
+            performance_threshold=0.5,
+            liveness_threshold=0.25,
+            reward_share=1,
+            perf_coeffs=PerformanceCoefficients(),
+            log_operator=log_operator,
+            frame=self.frame,
+        )
+
+        assert outcome.strikes == 2
+
+    @pytest.mark.unit
+    def test_get_validator_duties_outcome__attestations_above_liveness_missed_proposal_drops_performance__one_strike(
+        self, validator, log_operator
+    ):
+        duties = ValidatorDuties(
+            attestation=DutyAccumulator(assigned=100, included=26),
+            proposal=DutyAccumulator(assigned=1, included=0),
+            sync=None,
+        )
+
+        outcome = Distribution.get_validator_duties_outcome(
+            validator,
+            duties,
+            performance_threshold=0.5,
+            liveness_threshold=0.25,
+            reward_share=1,
+            perf_coeffs=PerformanceCoefficients(),
+            log_operator=log_operator,
+            frame=self.frame,
+        )
+
+        assert outcome.strikes == 1
+
+
+class TestCalculateDistributionInFrameStrikes:
+    frame = (EpochNumber(0), EpochNumber(31))
+
+    @pytest.fixture
+    def validator(self):
+        validator = LidoValidatorFactory.build()
+        validator.validator.slashed = False
+        validator.validator.effective_balance = MIN_ACTIVATION_BALANCE
+        validator.validator.activation_epoch = EpochNumber(0)
+        validator.validator.exit_epoch = EpochNumber(100)
+        return validator
 
     @pytest.mark.unit
     def test_calculate_distribution_in_frame__bad_performance_whole_frame__frame_strikes_carry_two(self, validator):
@@ -2018,6 +2112,7 @@ class TestGetValidatorDutiesOutcomeStrikes:
                 perf_leeway_data=Mock(get_for=Mock(return_value=0.0)),
                 reward_share_data=Mock(get_for=Mock(return_value=1.0)),
                 perf_coeffs=PerformanceCoefficients(),
+                liveness_threshold_bp=2500,
             )
         )
         distribution = Distribution(w3, converter=..., state=make_state())
@@ -2042,3 +2137,91 @@ class TestGetValidatorDutiesOutcomeStrikes:
         )
 
         assert strikes_in_frame == {(NodeOperatorId(1), validator.pubkey): 2}
+        assert log.operators[NodeOperatorId(1)].validators[validator.index].strikes == 2
+
+    @pytest.mark.unit
+    def test_calculate_distribution_in_frame__operators_with_different_liveness_threshold__strikes_follow_curve(
+        self, validator
+    ):
+        other_validator = LidoValidatorFactory.build()
+        other_validator.validator.slashed = False
+        other_validator.validator.effective_balance = MIN_ACTIVATION_BALANCE
+        other_validator.validator.activation_epoch = EpochNumber(0)
+        other_validator.validator.exit_epoch = EpochNumber(100)
+        liveness_threshold_bp_by_no_id = {NodeOperatorId(1): 2000, NodeOperatorId(2): 500}
+        w3 = Mock(spec=Web3StakingModule, staking_module=Mock())
+        w3.staking_module.get_curve_params = Mock(
+            side_effect=lambda no_id, _: CurveParams(
+                strikes_params=...,
+                perf_leeway_data=Mock(get_for=Mock(return_value=0.0)),
+                reward_share_data=Mock(get_for=Mock(return_value=1.0)),
+                perf_coeffs=PerformanceCoefficients(),
+                liveness_threshold_bp=liveness_threshold_bp_by_no_id[no_id],
+            )
+        )
+        distribution = Distribution(w3, converter=..., state=make_state())
+        distribution._get_network_performance = Mock(return_value=0.9)
+        distribution.state.data = {
+            self.frame: NetworkDuties(
+                attestations=defaultdict(
+                    DutyAccumulator,
+                    {
+                        validator.index: DutyAccumulator(assigned=100, included=10),
+                        other_validator.index: DutyAccumulator(assigned=100, included=10),
+                    },
+                ),
+                proposals=defaultdict(DutyAccumulator),
+                syncs=defaultdict(DutyAccumulator),
+            )
+        }
+        log = FramePerfLog(ReferenceBlockStampFactory.build(ref_epoch=31), self.frame)
+
+        *_, strikes_in_frame = distribution._calculate_distribution_in_frame(
+            self.frame,
+            ReferenceBlockStampFactory.build(ref_epoch=31),
+            Wei(100),
+            {NodeOperatorId(1): [validator], NodeOperatorId(2): [other_validator]},
+            log,
+        )
+
+        assert strikes_in_frame == {
+            (NodeOperatorId(1), validator.pubkey): 2,
+            (NodeOperatorId(2), other_validator.pubkey): 1,
+        }
+
+    @pytest.mark.unit
+    def test_calculate_distribution_in_frame__attestation_performance_equals_liveness_threshold__one_strike(
+        self, validator
+    ):
+        w3 = Mock(spec=Web3StakingModule, staking_module=Mock())
+        w3.staking_module.get_curve_params = Mock(
+            return_value=CurveParams(
+                strikes_params=...,
+                perf_leeway_data=Mock(get_for=Mock(return_value=0.0)),
+                reward_share_data=Mock(get_for=Mock(return_value=1.0)),
+                perf_coeffs=PerformanceCoefficients(),
+                liveness_threshold_bp=1000,
+            )
+        )
+        distribution = Distribution(w3, converter=..., state=make_state())
+        distribution._get_network_performance = Mock(return_value=0.9)
+        distribution.state.data = {
+            self.frame: NetworkDuties(
+                attestations=defaultdict(
+                    DutyAccumulator, {validator.index: DutyAccumulator(assigned=100, included=10)}
+                ),
+                proposals=defaultdict(DutyAccumulator),
+                syncs=defaultdict(DutyAccumulator),
+            )
+        }
+        log = FramePerfLog(ReferenceBlockStampFactory.build(ref_epoch=31), self.frame)
+
+        *_, strikes_in_frame = distribution._calculate_distribution_in_frame(
+            self.frame,
+            ReferenceBlockStampFactory.build(ref_epoch=31),
+            Wei(100),
+            {NodeOperatorId(1): [validator]},
+            log,
+        )
+
+        assert strikes_in_frame == {(NodeOperatorId(1), validator.pubkey): 1}
