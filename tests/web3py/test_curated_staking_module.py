@@ -36,7 +36,7 @@ def make_registry(step=100, discount=0) -> Mock:
 class CMHarness:
     """Wires `w3` so that contracts are resolved by address, like `w3.eth.contract` does."""
 
-    def __init__(self, web3, monkeypatch, registries: list[Mock], consensus_version: int = 5):
+    def __init__(self, web3, monkeypatch, registries: list[Mock]):
         monkeypatch.setattr(variables, "STAKING_MODULE_ADDRESS", MODULE)
         monkeypatch.setattr(CuratedModuleContracts, "_load_contracts", lambda self: None)
 
@@ -59,8 +59,6 @@ class CMHarness:
         web3.attach_modules({"staking_module": CuratedModuleContracts})
         self.staking_module: CuratedModuleContracts = web3.staking_module
         self.staking_module.module = Mock(address=MODULE)
-        self.staking_module.oracle = Mock()
-        self.staking_module.oracle.get_consensus_version.return_value = consensus_version
 
 
 @pytest.mark.unit
@@ -72,30 +70,26 @@ class TestStakingModuleContractsGetFeeShareDiscount:
         monkeypatch.setattr(web3.eth, "contract", contract_factory)
         web3.attach_modules({"staking_module": StakingModuleContracts})
         staking_module = web3.staking_module
-        staking_module.oracle = Mock()
         blockstamp = ReferenceBlockStampFactory.build(block_hash=HASH_A)
 
         result = staking_module.get_fee_share_discount(NO_ID, blockstamp)
 
         assert result == 0
         contract_factory.assert_not_called()
-        staking_module.oracle.get_consensus_version.assert_not_called()
 
 
 @pytest.mark.unit
 class TestCuratedModuleContractsGetFeeShareDiscount:
-    def test_get_fee_share_discount__consensus_version_below_activation__returns_zero_without_registry_reads(
-        self, web3, monkeypatch
-    ):
-        harness = CMHarness(web3, monkeypatch, [make_registry(discount=5000)], consensus_version=4)
+    def test_get_fee_share_discount__any_consensus_version__does_not_read_consensus_version(self, web3, monkeypatch):
+        registry = make_registry(discount=5000)
+        harness = CMHarness(web3, monkeypatch, [registry])
+        harness.staking_module.oracle = Mock()
         blockstamp = ReferenceBlockStampFactory.build(block_hash=HASH_A)
 
         result = harness.staking_module.get_fee_share_discount(NO_ID, blockstamp)
 
-        assert result == 0
-        harness.staking_module.oracle.get_consensus_version.assert_called_once_with(HASH_A)
-        harness.contract_factory.assert_not_called()
-        harness.meta_registry.get_weight_boost_providers.assert_not_called()
+        assert result == 5000
+        harness.staking_module.oracle.get_consensus_version.assert_not_called()
 
     def test_get_fee_share_discount__no_providers__returns_zero(self, web3, monkeypatch):
         harness = CMHarness(web3, monkeypatch, [])

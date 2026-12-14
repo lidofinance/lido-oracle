@@ -205,7 +205,7 @@ class Distribution:
             curve_params = self.w3.staking_module.get_curve_params(no_id, blockstamp)
             log_operator.performance_coefficients = curve_params.perf_coeffs
 
-            fee_share_discount = self.w3.staking_module.get_fee_share_discount(no_id, blockstamp)
+            fee_share_discount_bp = self.w3.staking_module.get_fee_share_discount(no_id, blockstamp)
 
             # Sort from biggest to smallest balance and by index from oldest to newest.
             active_validators.sort(
@@ -215,7 +215,7 @@ class Distribution:
             for key_number, validator in numbered_validators:
                 key_threshold = max(network_perf - curve_params.perf_leeway_data.get_for(key_number), 0)
                 key_reward_share = self.calc_discounted_reward_share(
-                    curve_params.reward_share_data.get_for(key_number), fee_share_discount
+                    curve_params.reward_share_data.get_for(key_number), fee_share_discount_bp
                 )
 
                 duties = self.state.get_validator_duties(frame, validator.index)
@@ -332,8 +332,8 @@ class Distribution:
         return ValidatorDutiesOutcome(participation_share=0, rebate_share=0, strikes=1)
 
     @staticmethod
-    def calc_discounted_reward_share(base_reward_share: float, fee_share_discount: int) -> float:
-        return base_reward_share * ((TOTAL_BASIS_POINTS - fee_share_discount) / TOTAL_BASIS_POINTS)
+    def calc_discounted_reward_share(base_reward_share: float, fee_share_discount_bp: int) -> float:
+        return base_reward_share * ((TOTAL_BASIS_POINTS - fee_share_discount_bp) / TOTAL_BASIS_POINTS)
 
     @staticmethod
     def calc_rewards_distribution_in_frame(

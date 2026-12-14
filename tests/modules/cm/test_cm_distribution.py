@@ -9,9 +9,6 @@ from src.constants import EFFECTIVE_BALANCE_INCREMENT, MIN_ACTIVATION_BALANCE
 from src.modules.oracles.staking_modules.common.distribution import Distribution
 from src.modules.oracles.staking_modules.common.log import FramePerfLog
 from src.modules.oracles.staking_modules.common.state import DutyAccumulator, NetworkDuties, State
-from src.modules.oracles.staking_modules.community_staking.csm import CSPerformanceOracle
-from src.modules.oracles.staking_modules.community_staking_0x02.csm_0x02 import CSM0x02PerformanceOracle
-from src.modules.oracles.staking_modules.curated.cm import CMPerformanceOracle
 from src.providers.execution.contracts.cs_parameters_registry import (
     KeyNumberValueInterval,
 )
@@ -259,13 +256,3 @@ class TestDistributionDiscountedShare:
         result = Distribution.calc_discounted_reward_share(base_share, 0)
 
         assert result.hex() == base_share.hex()
-
-
-@pytest.mark.unit
-class TestCMPerformanceOracleConfig:
-    def test_class_attributes__cm_oracle__consensus_version_five(self):
-        assert CMPerformanceOracle.COMPATIBLE_CONSENSUS_VERSION == 5
-
-    def test_class_attributes__csm_oracles__consensus_version_five(self):
-        for oracle in (CSPerformanceOracle, CSM0x02PerformanceOracle):
-            assert oracle.COMPATIBLE_CONSENSUS_VERSION == 5

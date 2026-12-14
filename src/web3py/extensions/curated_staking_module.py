@@ -12,7 +12,6 @@ from src.utils.cache import global_lru_cache as lru_cache
 from src.web3py.extensions.staking_module import StakingModuleContracts
 
 
-CUSTOM_FEE_MIN_CONSENSUS_VERSION = 5
 FEE_SHARE_DISCOUNT_STEP = 100
 
 
@@ -31,10 +30,6 @@ class CuratedModuleContracts(StakingModuleContracts):
 
     @lru_cache(maxsize=1)
     def _get_custom_fee_registry(self, block_hash: BlockHash) -> CustomFeeRegistryContract | None:
-        # Weight boost providers do not exist in MetaRegistry before the consensus version that introduces the discount.
-        if self.oracle.get_consensus_version(block_hash) < CUSTOM_FEE_MIN_CONSENSUS_VERSION:
-            return None
-
         module = cast(
             CuratedStakingModuleContract,
             self.w3.eth.contract(
