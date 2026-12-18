@@ -1,6 +1,10 @@
+import json
+from functools import reduce
+from operator import xor
 from unittest.mock import Mock
 
 import pytest
+from eth_utils import function_abi_to_4byte_selector
 from web3.exceptions import BadFunctionCallOutput, ContractLogicError
 
 from src import variables
@@ -9,7 +13,7 @@ from src.providers.execution.contracts.custom_fee_registry import CustomFeeRegis
 from src.providers.execution.contracts.meta_registry import MetaRegistryContract
 from src.providers.execution.exceptions import InconsistentData
 from src.types import NodeOperatorId
-from src.web3py.extensions.curated_staking_module import CuratedModuleContracts
+from src.web3py.extensions.curated_staking_module import CUSTOM_FEE_REGISTRY_INTERFACE_ID, CuratedModuleContracts
 from src.web3py.extensions.staking_module import StakingModuleContracts
 from tests.factory.blockstamp import ReferenceBlockStampFactory
 from tests.factory.curated import HASH_A, HASH_B, NO_ID
@@ -23,12 +27,12 @@ def make_provider_address(index: int) -> str:
     return "0x" + f"{index:02x}" * 20
 
 
-def make_registry(step=100, discount=0) -> Mock:
+def make_registry(supports_interface=True, discount=0) -> Mock:
     registry = Mock(spec=CustomFeeRegistryContract)
-    if isinstance(step, Exception):
-        registry.fee_share_discount_step.side_effect = step
+    if isinstance(supports_interface, Exception):
+        registry.supports_interface.side_effect = supports_interface
     else:
-        registry.fee_share_discount_step.return_value = step
+        registry.supports_interface.return_value = supports_interface
     registry.get_fee_share_discount.return_value = discount
     return registry
 
@@ -110,16 +114,15 @@ class TestCuratedModuleContractsGetFeeShareDiscount:
 
         assert result == discount
         harness.module.get_meta_registry_address.assert_called_once_with(HASH_A)
-        registry.fee_share_discount_step.assert_called_once_with(HASH_A)
+        registry.supports_interface.assert_called_once_with(CUSTOM_FEE_REGISTRY_INTERFACE_ID, HASH_A)
         registry.get_fee_share_discount.assert_called_once_with(NO_ID, HASH_A)
 
-    @pytest.mark.parametrize("error", [ContractLogicError("execution reverted"), BadFunctionCallOutput("0x")])
-    def test_get_fee_share_discount__other_providers_fail_probe__skips_them_and_uses_match(
-        self, web3, monkeypatch, error
+    def test_get_fee_share_discount__other_providers_do_not_support_interface__skips_them_and_uses_match(
+        self, web3, monkeypatch
     ):
-        other = make_registry(step=error)
+        other = make_registry(supports_interface=False)
         registry = make_registry(discount=5000)
-        harness = CMHarness(web3, monkeypatch, [other, registry, make_registry(step=error)])
+        harness = CMHarness(web3, monkeypatch, [other, registry, make_registry(supports_interface=False)])
         blockstamp = ReferenceBlockStampFactory.build(block_hash=HASH_A)
 
         result = harness.staking_module.get_fee_share_discount(NO_ID, blockstamp)
@@ -127,9 +130,8 @@ class TestCuratedModuleContractsGetFeeShareDiscount:
         assert result == 5000
         other.get_fee_share_discount.assert_not_called()
 
-    @pytest.mark.parametrize("step", [0, 1, 99, 101, 10000])
-    def test_get_fee_share_discount__probe_returns_other_step__returns_zero(self, web3, monkeypatch, step):
-        registry = make_registry(step=step, discount=5000)
+    def test_get_fee_share_discount__only_provider_does_not_support_interface__returns_zero(self, web3, monkeypatch):
+        registry = make_registry(supports_interface=False, discount=5000)
         harness = CMHarness(web3, monkeypatch, [registry])
         blockstamp = ReferenceBlockStampFactory.build(block_hash=HASH_A)
 
@@ -145,11 +147,14 @@ class TestCuratedModuleContractsGetFeeShareDiscount:
         with pytest.raises(InconsistentData, match="Multiple CustomFeeRegistry"):
             harness.staking_module.get_fee_share_discount(NO_ID, blockstamp)
 
-    def test_get_fee_share_discount__probe_raises_unexpected_error__propagates(self, web3, monkeypatch):
-        harness = CMHarness(web3, monkeypatch, [make_registry(step=ValueError("boom"))])
+    @pytest.mark.parametrize(
+        "error", [ContractLogicError("execution reverted"), BadFunctionCallOutput("0x"), ValueError("boom")]
+    )
+    def test_get_fee_share_discount__interface_check_fails__propagates(self, web3, monkeypatch, error):
+        harness = CMHarness(web3, monkeypatch, [make_registry(supports_interface=error)])
         blockstamp = ReferenceBlockStampFactory.build(block_hash=HASH_A)
 
-        with pytest.raises(ValueError, match="boom"):
+        with pytest.raises(type(error)):
             harness.staking_module.get_fee_share_discount(NO_ID, blockstamp)
 
     @pytest.mark.parametrize("error", [ContractLogicError("execution reverted"), BadFunctionCallOutput("0x")])
@@ -180,7 +185,7 @@ class TestCuratedModuleContractsGetFeeShareDiscount:
 
         assert result == [100, 200, 300]
         harness.meta_registry.get_weight_boost_providers.assert_called_once_with(HASH_A)
-        registry.fee_share_discount_step.assert_called_once_with(HASH_A)
+        registry.supports_interface.assert_called_once_with(CUSTOM_FEE_REGISTRY_INTERFACE_ID, HASH_A)
 
     def test_get_fee_share_discount__frames_with_different_blocks__reads_state_at_each_frame_block(
         self, web3, monkeypatch
@@ -223,3 +228,29 @@ class TestCuratedModuleContractsGetFeeShareDiscount:
         registry.get_fee_share_discount.assert_any_call(NO_ID, HASH_B)
         harness.meta_registry.get_weight_boost_providers.assert_any_call(HASH_A)
         harness.meta_registry.get_weight_boost_providers.assert_any_call(HASH_B)
+
+
+@pytest.mark.unit
+class TestCustomFeeRegistryInterfaceId:
+    def test_custom_fee_registry_interface_id__abi_functions_of_interface__equals_xor_of_selectors(self):
+        # Functions ICustomFeeRegistry declares itself: inherited ones do not take part in its interface id.
+        names = {
+            "FEE_SHARE_DISCOUNT_STEP",
+            "MAX_FEE_SHARE_DISCOUNT_CUT_COOLDOWN",
+            "initialize",
+            "requestFeeShareDiscount",
+            "cancelFeeShareDiscountCut",
+            "applyFeeShareDiscountCut",
+            "setFeeShareDiscountCutCooldown",
+            "getFeeShareDiscountCutCooldown",
+            "getFeeShareDiscount",
+            "getFeeShareDiscountState",
+        }
+        with open(CustomFeeRegistryContract.abi_path) as f:
+            abi = json.load(f)
+        functions = [item for item in abi if item["type"] == "function" and item["name"] in names]
+        assert len(functions) == len(names)
+
+        interface_id = reduce(xor, (int.from_bytes(function_abi_to_4byte_selector(fn), "big") for fn in functions))
+
+        assert interface_id.to_bytes(4, "big") == CUSTOM_FEE_REGISTRY_INTERFACE_ID

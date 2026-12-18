@@ -1,5 +1,6 @@
 import logging
 
+from hexbytes import HexBytes
 from web3.types import BlockIdentifier
 
 from src.providers.execution.base_interface import ContractInterface
@@ -31,15 +32,15 @@ class CustomFeeRegistryContract(ContractInterface):
         return response
 
     @lru_cache()
-    def fee_share_discount_step(self, block_identifier: BlockIdentifier) -> int:
+    def supports_interface(self, interface_id: HexBytes, block_identifier: BlockIdentifier) -> bool:
         """
-        Returns the step the fee share discount must be a multiple of, in basis points
+        Returns whether the contract implements the ERC-165 interface with the given id
         """
-        response = self.functions.FEE_SHARE_DISCOUNT_STEP().call(block_identifier=block_identifier)
+        response = self.functions.supportsInterface(interface_id).call(block_identifier=block_identifier)
 
         logger.info(
             {
-                'msg': 'Call `FEE_SHARE_DISCOUNT_STEP()`.',
+                'msg': f'Call `supportsInterface({interface_id.hex()})`.',
                 'value': response,
                 'block_identifier': repr(block_identifier),
                 'to': self.address,

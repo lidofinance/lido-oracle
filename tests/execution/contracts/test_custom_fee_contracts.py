@@ -7,6 +7,7 @@ from eth_abi import encode
 from eth_tester import EthereumTester
 from eth_tester.backends.mock import MockBackend
 from eth_typing import ChecksumAddress
+from hexbytes import HexBytes
 from web3 import EthereumTesterProvider, Web3
 
 from src.providers.execution.contracts.custom_fee_registry import CustomFeeRegistryContract
@@ -118,14 +119,16 @@ class TestCustomFeeRegistryContract:
         contract.functions.getFeeShareDiscount.assert_called_once_with(7)
         contract.functions.getFeeShareDiscount.return_value.call.assert_called_once_with(block_identifier="0x01")
 
-    def test_fee_share_discount_step__called__returns_step_at_block(self):
+    def test_supports_interface__interface_id__returns_answer_at_block(self):
         contract = _mock_contract()
-        contract.functions.FEE_SHARE_DISCOUNT_STEP.return_value.call.return_value = 100
+        contract.functions.supportsInterface.return_value.call.return_value = True
+        interface_id = HexBytes("0xebcc5324")
 
-        result = CustomFeeRegistryContract.fee_share_discount_step(contract, block_identifier="0x02")
+        result = CustomFeeRegistryContract.supports_interface(contract, interface_id, block_identifier="0x02")
 
-        assert result == 100
-        contract.functions.FEE_SHARE_DISCOUNT_STEP.return_value.call.assert_called_once_with(block_identifier="0x02")
+        assert result is True
+        contract.functions.supportsInterface.assert_called_once_with(interface_id)
+        contract.functions.supportsInterface.return_value.call.assert_called_once_with(block_identifier="0x02")
 
     def test_get_fee_share_discount__abi_encoded_uint__decodes_int(self, real_w3):
         contract = make_real_contract(real_w3, CustomFeeRegistryContract)
@@ -135,10 +138,10 @@ class TestCustomFeeRegistryContract:
 
         assert result == 1200
 
-    def test_fee_share_discount_step__abi_encoded_uint__decodes_int(self, real_w3):
+    def test_supports_interface__abi_encoded_bool__decodes_bool(self, real_w3):
         contract = make_real_contract(real_w3, CustomFeeRegistryContract)
 
-        with patch.object(real_w3.eth, "call", return_value=encode(["uint256"], [100])):
-            result = contract.fee_share_discount_step(block_identifier="0x04")
+        with patch.object(real_w3.eth, "call", return_value=encode(["bool"], [True])):
+            result = contract.supports_interface(HexBytes("0xebcc5324"), block_identifier="0x04")
 
-        assert result == 100
+        assert result is True

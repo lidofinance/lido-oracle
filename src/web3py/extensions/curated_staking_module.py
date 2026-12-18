@@ -1,6 +1,6 @@
 from typing import cast
 
-from web3.exceptions import BadFunctionCallOutput, ContractLogicError
+from hexbytes import HexBytes
 
 from src.constants import TOTAL_BASIS_POINTS
 from src.providers.execution.contracts.curated_staking_module import CuratedStakingModuleContract
@@ -12,6 +12,8 @@ from src.utils.cache import global_lru_cache as lru_cache
 from src.web3py.extensions.staking_module import StakingModuleContracts
 
 
+# type(ICustomFeeRegistry).interfaceId: XOR of the selectors of the functions that interface itself declares.
+CUSTOM_FEE_REGISTRY_INTERFACE_ID = HexBytes("0xebcc5324")
 FEE_SHARE_DISCOUNT_STEP = 100
 
 
@@ -47,7 +49,7 @@ class CuratedModuleContracts(StakingModuleContracts):
             ),
         )
 
-        # No contract exposes the CustomFeeRegistry address, so it is recognised among providers by its discount step.
+        # No contract exposes the CustomFeeRegistry address, so it is recognised among providers by its interface id.
         registries: list[CustomFeeRegistryContract] = []
         for provider_address in meta_registry.get_weight_boost_providers(block_hash):
             candidate = cast(
@@ -58,12 +60,7 @@ class CuratedModuleContracts(StakingModuleContracts):
                     decode_tuples=True,
                 ),
             )
-            try:
-                step = candidate.fee_share_discount_step(block_hash)
-            except (ContractLogicError, BadFunctionCallOutput):
-                # Other providers do not implement FEE_SHARE_DISCOUNT_STEP
-                continue
-            if step == FEE_SHARE_DISCOUNT_STEP:
+            if candidate.supports_interface(CUSTOM_FEE_REGISTRY_INTERFACE_ID, block_hash):
                 registries.append(candidate)
 
         if len(registries) > 1:
