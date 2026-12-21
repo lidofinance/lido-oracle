@@ -1,11 +1,12 @@
+import os
 import sys
 
 import requests
 
 
-# Above any container-level healthcheck timeout (Dockerfile: 3s, compose: 10s),
+# Above any container-level healthcheck timeout (Dockerfile and compose: 30s),
 # so the Docker/compose `timeout` setting decides when the probe fails.
-DEFAULT_TIMEOUT = 30.0
+DEFAULT_TIMEOUT = 60.0
 
 
 def probe(url: str, timeout: float = DEFAULT_TIMEOUT) -> int:
@@ -20,13 +21,21 @@ def probe(url: str, timeout: float = DEFAULT_TIMEOUT) -> int:
     return 0
 
 
+def default_url() -> str:
+    """The healthcheck server of this container.
+
+    The Docker HEALTHCHECK runs without a shell, so it cannot put the port variable into the URL itself.
+    """
+    return f"http://localhost:{os.getenv('HEALTHCHECK_SERVER_PORT', '9010')}/healthcheck"
+
+
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3):
-        print("usage: healthcheck.py <url> [timeout]", file=sys.stderr)
+    if len(sys.argv) > 3:
+        print("usage: healthcheck.py [url] [timeout]", file=sys.stderr)
         sys.exit(2)
     try:
         timeout = float(sys.argv[2]) if len(sys.argv) == 3 else DEFAULT_TIMEOUT
     except ValueError:
         print(f"invalid timeout: {sys.argv[2]}", file=sys.stderr)
         sys.exit(2)
-    sys.exit(probe(sys.argv[1], timeout))
+    sys.exit(probe(sys.argv[1] if len(sys.argv) > 1 else default_url(), timeout))
