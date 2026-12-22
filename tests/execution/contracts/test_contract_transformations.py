@@ -1100,7 +1100,6 @@ _OracleReportLimitsTuple = namedtuple(
     "OracleReportLimits",
     [
         "exitedEthAmountPerDayLimit",
-        "appearedEthAmountPerDayLimit",
         "annualCLRebaseIncreaseSoftBPLimit",
         "simulatedShareRateDeviationBpLimit",
         "maxBalanceExitRequestedPerReportInEth",
@@ -1295,18 +1294,18 @@ class TestBurnerContract:
 class TestOracleReportSanityCheckerContract:
     def test_get_oracle_report_limits(self):
         contract = _mock_contract()
-        raw = _OracleReportLimitsTuple(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17)
+        raw = _OracleReportLimitsTuple(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16)
         contract.functions.getOracleReportLimits.return_value.call.return_value = raw
         result = OracleReportSanityCheckerContract.get_oracle_report_limits(contract, block_identifier="latest")
         assert isinstance(result, OracleReportLimits)
         assert result.exited_eth_amount_per_day_limit == 1
-        assert result.annual_cl_rebase_increase_soft_bp_limit == 3
-        assert result.request_timestamp_margin == 10
-        assert result.annual_cl_rebase_increase_hard_bp_limit == 11
-        assert result.cl_rebase_decrease_soft_bp_limit == 12
-        assert result.cl_rebase_decrease_hard_bp_limit == 13
-        assert result.exited_validator_eth_amount_limit == 15
-        assert result.daily_cl_rebase_decrease_hard_bp_limit == 17
+        assert result.annual_cl_rebase_increase_soft_bp_limit == 2
+        assert result.request_timestamp_margin == 9
+        assert result.annual_cl_rebase_increase_hard_bp_limit == 10
+        assert result.cl_rebase_decrease_soft_bp_limit == 11
+        assert result.cl_rebase_decrease_hard_bp_limit == 12
+        assert result.exited_validator_eth_amount_limit == 14
+        assert result.daily_cl_rebase_decrease_hard_bp_limit == 16
         contract.functions.getOracleReportLimits.return_value.call.assert_called_with(block_identifier="latest")
 
 
