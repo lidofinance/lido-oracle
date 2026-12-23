@@ -169,6 +169,13 @@ def test_encode_data_rejects_pwr_above_max() -> None:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize('amount', [1, 10**9 - 1, 10**9 + 1, 1_500_000_000])
+def test_encode_data__fractional_eth_pwr__raises(amount):
+    with pytest.raises(InvalidWithdrawalRequestsError, match='not a whole number of ETH'):
+        encode_data([_request(amount=amount)], MAX_REQUESTS)
+
+
+@pytest.mark.unit
 def test_max_pwr_amount_is_2016_eth() -> None:
     assert MAX_PWR_AMOUNT == 2016 * 10**9
 

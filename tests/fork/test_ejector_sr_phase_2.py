@@ -43,7 +43,21 @@ ACTIVE_REBALANCING_CONFIG = {
     'ACTIVE_REBALANCING_OPERATOR_EXCESS_BP': 100,
     'ACTIVE_REBALANCING_MODULE_EXCESS_BP': 1,
     'ACTIVE_REBALANCING_GRACE_PERIOD_EPOCHS': 0,
+    # Far above the mainnet buffer and the withdrawals in flight, so the rate limit bounds the phase.
+    'ACTIVE_REBALANCING_MAX_ETH_IN_TRANSIT': 1_000_000,
 }
+# Covers the ETH that phase 1 locks for new deposits on top of the withdrawal demand.
+DEPOSIT_LOCK_MARGIN = 10_000 * 10**18
+
+REPORT_BALANCE_LIMIT_ABI = [
+    {
+        'name': 'setMaxBalanceWithdrawalRequestedPerReportInEth',
+        'type': 'function',
+        'stateMutability': 'nonpayable',
+        'inputs': [{'name': 'limit', 'type': 'uint256'}],
+        'outputs': [],
+    }
+]
 
 VOTE_SCRIPT_ABI = [
     {
@@ -242,13 +256,14 @@ def withdrawal_demand(web3, accounts_from_fork):
 def report_balance_limit(web3):
     checker = web3.lido_contracts.oracle_report_sanity_checker
     admin = checker.functions.getRoleMember(checker.functions.DEFAULT_ADMIN_ROLE().call(), 0).call()
-    role = checker.functions.MAX_BALANCE_EXIT_REQUESTED_PER_REPORT_IN_ETH_ROLE().call()
+    role = Web3.keccak(text='MAX_BALANCE_WITHDRAWAL_REQUESTED_PER_REPORT_IN_ETH_ROLE')
     _send(web3, admin, checker.address, checker.encode_abi('grantRole', [role, admin]))
+    limits = web3.eth.contract(address=checker.address, abi=REPORT_BALANCE_LIMIT_ABI)
     _send(
         web3,
         admin,
         checker.address,
-        checker.encode_abi('setMaxBalanceExitRequestedPerReportInEth', [REPORT_BALANCE_LIMIT_ETH]),
+        limits.encode_abi('setMaxBalanceWithdrawalRequestedPerReportInEth', [REPORT_BALANCE_LIMIT_ETH]),
     )
 
 
@@ -256,7 +271,9 @@ def report_balance_limit(web3):
 def withdrawal_demand_covered(web3):
     """Phase 1 ranks the whole CMv1 module first (priority exit share 0), so it would spend the report on its FWRs."""
     vault = web3.lido_contracts.lido_locator.withdrawal_vault('latest')
-    web3.provider.make_request(RPCEndpoint('anvil_setBalance'), [vault, hex(10_000_000 * 10**18)])
+    demand = web3.lido_contracts.withdrawal_queue_nft.unfinalized_steth('latest')
+    # No more than needed: the ETH above the demand returns to the modules and raises the phase 3 targets.
+    web3.provider.make_request(RPCEndpoint('anvil_setBalance'), [vault, hex(demand + DEPOSIT_LOCK_MARGIN)])
 
 
 @pytest.fixture()

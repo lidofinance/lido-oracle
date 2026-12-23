@@ -81,3 +81,7 @@ class OracleDaemonConfigContract(ContractInterface):
     @lru_cache(maxsize=1)
     def active_rebalancing_grace_period_epochs(self, block_identifier: BlockIdentifier) -> int:
         return self._get('ACTIVE_REBALANCING_GRACE_PERIOD_EPOCHS', block_identifier)
+
+    @lru_cache(maxsize=1)
+    def active_rebalancing_max_eth_in_transit_eth(self, block_identifier: BlockIdentifier) -> int:
+        return self._get('ACTIVE_REBALANCING_MAX_ETH_IN_TRANSIT', block_identifier)

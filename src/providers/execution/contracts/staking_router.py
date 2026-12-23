@@ -1,7 +1,7 @@
 import logging
 
 from eth_typing import ChecksumAddress
-from web3.types import BlockIdentifier
+from web3.types import BlockIdentifier, Wei
 
 from src.providers.execution.base_interface import ContractInterface
 from src.utils.cache import global_lru_cache as lru_cache
@@ -99,6 +99,24 @@ class StakingRouterContract(ContractInterface):
             }
         )
         return response.partialWithdrawalsAllowed
+
+    def get_deposit_allocations(self, amount: Wei, is_top_up: bool, block_identifier: BlockIdentifier) -> list[Wei]:
+        """
+        How the router would split `amount` between the modules, in the order of `getStakingModules`:
+        as top-ups or as initial deposits to new keys.
+        """
+        response = self.functions.getDepositAllocations(amount, is_top_up).call(block_identifier=block_identifier)
+
+        logger.info(
+            {
+                'msg': f'Call `getDepositAllocations({amount}, {is_top_up})`.',
+                'value': response,
+                'block_identifier': repr(block_identifier),
+                'to': self.address,
+            }
+        )
+        _, allocated, _ = response
+        return allocated
 
     def get_staking_modules_by_address(self, block_identifier: BlockIdentifier) -> dict[ChecksumAddress, StakingModule]:
         staking_modules = self.get_staking_modules(block_identifier)
