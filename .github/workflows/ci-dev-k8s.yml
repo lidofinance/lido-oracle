@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   build-and-push:
-    uses: lidofinance/actions/.github/workflows/k8s-build-push-harbor.yml@04ea1810b5a3b52cc4ca815a9ad1aae80efb5601  # main
+    uses: lidofinance/actions/.github/workflows/k8s-build-push-harbor.yml@main
     with:
       target: dev
       harbor_project: team-staking-core
