@@ -3,6 +3,7 @@ from unittest.mock import MagicMock, call
 
 import pytest
 
+from src.providers.execution.contracts.lido import LidoContract
 from src.providers.execution.contracts.lido_locator import LidoLocatorContract
 from src.providers.execution.contracts.oracle_daemon_config import OracleDaemonConfigContract
 from src.providers.execution.contracts.staking_router import StakingRouterContract
@@ -62,6 +63,33 @@ def test_is_partial_withdrawals_allowed__module_state_config__returns_flag(allow
 
     assert StakingRouterContract.is_partial_withdrawals_allowed(contract, 7, f'0x{allowed}') is allowed
     contract.functions.getStakingModuleStateConfig.assert_called_once_with(7)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize('is_top_up', [True, False])
+def test_get_deposit_allocations__called__returns_new_amounts_by_module(is_top_up):
+    contract = MagicMock()
+    contract.functions.getDepositAllocations.return_value.call.return_value = [96, [32, 64], [1032, 2064]]
+
+    assert StakingRouterContract.get_deposit_allocations(contract, 100, is_top_up, '0xrouter') == [32, 64]
+    contract.functions.getDepositAllocations.assert_called_once_with(100, is_top_up)
+
+
+@pytest.mark.unit
+def test_get_depositable_ether__called__returns_amount():
+    contract = MagicMock()
+    contract.functions.getDepositableEther.return_value.call.return_value = 1500 * 10**18
+
+    assert LidoContract.get_depositable_ether(contract, '0xlido') == 1500 * 10**18
+
+
+@pytest.mark.unit
+def test_active_rebalancing_max_eth_in_transit_eth__called__reads_its_key():
+    contract = MagicMock()
+    contract._get.return_value = 3000
+
+    assert OracleDaemonConfigContract.active_rebalancing_max_eth_in_transit_eth(contract, '0xconfig') == 3000
+    contract._get.assert_called_once_with('ACTIVE_REBALANCING_MAX_ETH_IN_TRANSIT', '0xconfig')
 
 
 @pytest.mark.unit

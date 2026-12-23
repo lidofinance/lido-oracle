@@ -32,6 +32,23 @@ class LidoContract(ContractInterface):
         return Wei(response)
 
     @lru_cache(maxsize=1)
+    def get_depositable_ether(self, block_identifier: BlockIdentifier) -> Wei:
+        """
+        Return the amount of buffered ETH that can be deposited: the deposits reserve and the unreserved ETH, in wei.
+        """
+        response = self.functions.getDepositableEther().call(block_identifier=block_identifier)
+
+        logger.info(
+            {
+                'msg': 'Call `getDepositableEther()`.',
+                'value': response,
+                'block_identifier': repr(block_identifier),
+                'to': self.address,
+            }
+        )
+        return Wei(response)
+
+    @lru_cache(maxsize=1)
     def total_supply(self, block_identifier: BlockIdentifier) -> Wei:
         """
         return the amount of tokens in existence.

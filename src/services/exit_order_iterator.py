@@ -4,6 +4,8 @@ from collections import defaultdict
 from dataclasses import dataclass, replace
 from typing import cast
 
+from web3.types import Wei
+
 from src.constants import (
     CURATED_V1_MODULE_NAME,
     CURATED_V1_TYPE,
@@ -29,6 +31,7 @@ from src.types import (
     StakingModuleId,
     ValidatorIndex,
 )
+from src.utils.units import gwei_to_wei, wei_to_gwei
 from src.utils.validator_balance import get_predictable_inbound_balance
 from src.utils.validator_state import has_compounding_withdrawal_credential, is_on_exit
 from src.web3py.extensions.lido_validators import (
@@ -72,6 +75,7 @@ class ActiveRebalancingConfig:
     rate_limit: Gwei
     operator_excess_bp: int
     module_excess_bp: int
+    max_eth_in_transit: Wei
 
 
 @dataclass
@@ -200,6 +204,10 @@ class ValidatorExitIterator:
         self._allocations: dict[ValidatorIndex, _Allocation] = {}
         self._pwr_total = Gwei(0)
         self._fwr_weight = Gwei(0)
+        # ETH the requests of this report bring in.
+        self._requested_inbound = Gwei(0)
+        # Validators a forced exit skipped because of an in-flight PWR: they get no request in this report.
+        self._skipped_by_forced_exit: set[ValidatorIndex] = set()
         self.module_stats: dict[StakingModuleId, StakingModuleStats] = {}
         self.node_operators_stats: dict[NodeOperatorGlobalIndex, NodeOperatorStats] = {}
         self.exitable_validators: dict[NodeOperatorGlobalIndex, list[LidoValidator]] = {}
@@ -532,17 +540,27 @@ class ValidatorExitIterator:
 
     def allocate_active_rebalancing(self) -> list[WithdrawalStep]:
         """
-        Phase 3: withdrawals from CMv2 operators above their target stake, while a trigger holds
-        and within ACTIVE_REBALANCING_RATE_LIMIT.
+        Phase 3: withdrawals from CMv2 operators above their target stake. The budget, the targets and the
+        triggers are evaluated once, before the first step. Then an operator gets requests while it is at least
+        one chunk above its fixed target and the budget lasts.
         """
         config = self._get_active_rebalancing_config()
         if config is None:
             return []
 
+        eth_in_transit = self._get_eth_in_transit()
+        budget = min(config.rate_limit, wei_to_gwei(Wei(max(0, config.max_eth_in_transit - eth_in_transit))))
+        logger.info(
+            {'msg': 'Calculate active rebalancing budget.', 'eth_in_transit': eth_in_transit, 'budget_gwei': budget}
+        )
+        if budget == 0:
+            return []
+
+        targets = self._get_rebalancing_targets(config, self._get_cm_v2_in_transit(eth_in_transit))
+
         steps: list[WithdrawalStep] = []
-        rebalanced = Gwei(0)
         while True:
-            for gid in self._get_over_target_operators(config):
+            for gid in self._get_over_target_operators(targets):
                 pick = self._pick(gid, forced=self._no_force_predicate(self.node_operators_stats[gid]) > 0)
                 if pick is None:
                     continue
@@ -550,15 +568,15 @@ class ValidatorExitIterator:
                 validator, amount = pick
                 # The stake the step removes; an FWR also takes the validator's incoming balance with it
                 weight = amount if amount != FWR_AMOUNT else self._fwr_stake_removed(validator)
-                if rebalanced + weight > config.rate_limit:
-                    logger.info({'msg': 'Reached the active rebalancing rate limit.', 'limit': config.rate_limit})
+                if weight > budget:
+                    logger.info({'msg': 'Reached the active rebalancing budget.', 'budget_left_gwei': budget})
                     return steps
 
                 step = self._allocate(gid, validator, amount)
                 if step is None:
                     return steps
 
-                rebalanced = Gwei(rebalanced + weight)
+                budget = Gwei(budget - weight)
                 steps.append(step)
                 break
             else:
@@ -573,33 +591,78 @@ class ValidatorExitIterator:
             rate_limit=Gwei(daemon_config.active_rebalancing_rate_limit_eth(block) * GWEI_PER_ETH),
             operator_excess_bp=daemon_config.active_rebalancing_operator_excess_bp(block),
             module_excess_bp=daemon_config.active_rebalancing_module_excess_bp(block),
+            max_eth_in_transit=gwei_to_wei(
+                Gwei(daemon_config.active_rebalancing_max_eth_in_transit_eth(block) * GWEI_PER_ETH)
+            ),
         )
 
-    def _get_over_target_operators(self, config: ActiveRebalancingConfig) -> list[NodeOperatorGlobalIndex]:
+    def _get_eth_in_transit(self) -> Wei:
         """
-        CMv2 operators above their target stake, furthest above first. Empty while neither the operator-level
-        nor the module-level trigger holds.
+        ETH that will be deposited to the modules: the depositable buffer, and the ETH on its way to the buffer
+        (requested withdrawals, this report included, and the vaults) above the WQ demand it has to cover first.
+        """
+        contracts = self.w3.lido_contracts
+        block = self.blockstamp.block_hash
+
+        in_flight = Gwei(self.lvs.get_in_flight_inbound(self.blockstamp).amount + self._requested_inbound)
+        returning = (
+            gwei_to_wei(in_flight)
+            + contracts.get_withdrawal_balance(self.blockstamp)
+            + contracts.get_el_vault_balance(self.blockstamp)
+        )
+        uncovered_demand = contracts.withdrawal_queue_nft.unfinalized_steth(
+            block
+        ) - contracts.lido.get_withdrawals_reserve(block)
+
+        return Wei(contracts.lido.get_depositable_ether(block) + max(0, returning - uncovered_demand))
+
+    def _get_cm_v2_in_transit(self, eth_in_transit: Wei) -> Gwei:
+        """The part of the ETH in transit that the StakingRouter would deposit into CMv2."""
+        # The router returns the amounts in the order of its modules, as `getStakingModules` does.
+        module_index = list(self.module_stats).index(self.cm_v2_id)
+        staking_router = self.w3.lido_contracts.staking_router
+        return wei_to_gwei(
+            max(
+                staking_router.get_deposit_allocations(eth_in_transit, is_top_up, self.blockstamp.block_hash)[
+                    module_index
+                ]
+                for is_top_up in (False, True)
+            )
+        )
+
+    def _get_rebalancing_targets(
+        self, config: ActiveRebalancingConfig, module_in_transit: Gwei
+    ) -> dict[NodeOperatorGlobalIndex, float]:
+        """
+        targetStake by CMv2 operator, or nothing while neither the operator-level nor the module-level trigger holds.
         """
         participants = self._get_cm_v2_participants()
         if sum(self.node_operators_stats[gid].weight for gid in participants) == 0:
-            return []
+            return {}
 
-        stakes = self._get_target_stakes(participants)
+        stakes = self._get_target_stakes(participants, module_in_transit)
         module_stake = sum(current for current, _ in stakes.values())
-        excess = {gid: current - target for gid, (current, target) in stakes.items()}
 
         operator_trigger = any(
             current * TOTAL_BASIS_POINTS > target * (TOTAL_BASIS_POINTS + config.operator_excess_bp)
             for current, target in stakes.values()
         )
         module_trigger = (
-            sum(max(0, e) for e in excess.values()) * TOTAL_BASIS_POINTS > module_stake * config.module_excess_bp
+            sum(max(0, current - target) for current, target in stakes.values()) * TOTAL_BASIS_POINTS
+            > module_stake * config.module_excess_bp
         )
         if not operator_trigger and not module_trigger:
-            return []
+            return {}
 
+        return {gid: target for gid, (_, target) in stakes.items()}
+
+    def _get_over_target_operators(
+        self, targets: dict[NodeOperatorGlobalIndex, float]
+    ) -> list[NodeOperatorGlobalIndex]:
+        """Operators at least one chunk above their fixed target stake, furthest above first."""
+        excess = {gid: self._get_current_stake(gid) - target for gid, target in targets.items()}
         return sorted(
-            (gid for gid in participants if excess[gid] > 0),
+            (gid for gid in targets if excess[gid] >= self.chunk),
             key=lambda gid: (-excess[gid], self._lowest_validator_index_predicate(self.node_operators_stats[gid]), gid),
         )
 
@@ -628,16 +691,21 @@ class ValidatorExitIterator:
         return deviations
 
     def _get_target_stakes(
-        self, gids: list[NodeOperatorGlobalIndex]
+        self, gids: list[NodeOperatorGlobalIndex], module_in_transit: int = 0
     ) -> dict[NodeOperatorGlobalIndex, tuple[float, float]]:
-        """(currentStake, targetStake) by operator, with the module stake and weight summed over `gids`."""
+        """
+        (currentStake, targetStake) by operator, with the module stake and weight summed over `gids`.
+        Phase 3 also spreads the ETH on its way to the module over the targets.
+        """
         current = {gid: self._get_current_stake(gid) for gid in gids}
         module_stake = sum(current.values())
         module_weight = sum(self.node_operators_stats[gid].weight for gid in gids)
         return {
             gid: (
                 current[gid],
-                module_stake * self.node_operators_stats[gid].weight / module_weight if module_weight else 0,
+                (module_stake + module_in_transit) * self.node_operators_stats[gid].weight / module_weight
+                if module_weight
+                else 0,
             )
             for gid in gids
         }
@@ -693,6 +761,9 @@ class ValidatorExitIterator:
             pwr = self._pick_pwr_validator(gid)
             if pwr is not None:
                 return pwr
+            if self._has_skipped_pwr_eligible_validator(gid):
+                # An FWR is only for an operator with no PWR-eligible validator, and this one waits for its exit.
+                return None
 
         validator = self._pick_fwr_validator(gid)
         if validator is None:
@@ -706,7 +777,9 @@ class ValidatorExitIterator:
         candidates = [
             validator
             for validator in self.exitable_validators[gid]
-            if self._is_selectable(validator) and self._pwr_headroom(validator) > 0
+            if self._is_selectable(validator)
+            and validator.index not in self._skipped_by_forced_exit
+            and self._pwr_headroom(validator) > 0
         ]
         if not candidates:
             return None
@@ -721,26 +794,42 @@ class ValidatorExitIterator:
     def _pick_fwr_validator(self, gid: NodeOperatorGlobalIndex) -> LidoValidator | None:
         """
         Lowest index first. A validator with a PWR from an earlier report is skipped: the CL rejects
-        an FWR while a PWR for the same validator is unprocessed.
+        an FWR while a PWR for the same validator is unprocessed. If a forced exit skips it, the exit waits for
+        that PWR, so the validator gets no new PWR in this report either.
         """
+        over_force_limit = self._no_force_predicate(self.node_operators_stats[gid]) > 0
         for validator in self.exitable_validators[gid]:
-            if self._is_selectable(validator) and validator.index not in self.in_flight.pwr_amounts:
+            if not self._is_selectable(validator):
+                continue
+            if validator.index not in self.in_flight.pwr_amounts:
                 return validator
+            if over_force_limit:
+                self._skipped_by_forced_exit.add(validator.index)
         return None
+
+    def _has_skipped_pwr_eligible_validator(self, gid: NodeOperatorGlobalIndex) -> bool:
+        return self.module_stats[gid[0]].partial_withdrawals_allowed and any(
+            validator.index in self._skipped_by_forced_exit and self._pwr_headroom(validator) > 0
+            for validator in self.exitable_validators[gid]
+        )
 
     def _is_selectable(self, validator: LidoValidator) -> bool:
         """The CL drops withdrawal requests for validators active for less than SHARD_COMMITTEE_PERIOD."""
         return validator.validator.activation_epoch + SHARD_COMMITTEE_PERIOD <= self.blockstamp.ref_epoch
 
     def _pwr_headroom(self, validator: LidoValidator) -> Gwei:
-        """How much a PWR can still take from the validator in this report, 0 if it is not PWR-eligible."""
+        """
+        How much a PWR can still take from the validator in this report, 0 if it is not PWR-eligible.
+        The WO accepts only whole ETH, so the fraction stays on the validator.
+        """
         if not has_compounding_withdrawal_credential(validator.validator):
             return Gwei(0)
 
         remaining = self._remaining_balance(validator) - MIN_ACTIVATION_BALANCE
         if remaining < MIN_PWR_HEADROOM:
             return Gwei(0)
-        return Gwei(max(0, min(remaining, MAX_PWR_AMOUNT - self._report_pwr_amount(validator))))
+        whole_eth = remaining // GWEI_PER_ETH * GWEI_PER_ETH
+        return Gwei(max(0, min(whole_eth, MAX_PWR_AMOUNT - self._report_pwr_amount(validator))))
 
     def _remaining_balance(self, validator: LidoValidator) -> Gwei:
         """Balance left after the PWRs requested in earlier reports and in this one."""
@@ -798,6 +887,7 @@ class ValidatorExitIterator:
 
         self._pwr_total = pwr_total
         self._fwr_weight = fwr_weight
+        self._requested_inbound = Gwei(self._requested_inbound + inbound)
         if allocation:
             allocation.amount = new_amount
         else:

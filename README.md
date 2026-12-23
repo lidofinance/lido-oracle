@@ -81,10 +81,10 @@ Work is divided into frames (~5 hours / 45 epochs):
 - Calculates ETH required for withdrawals and estimates incoming ETH, counting what earlier reports already requested.
 - Phase 1 covers the withdrawal queue demand in `EXIT_ITERATION_CHUNK` steps, ranking operators each step.
 - Phase 2 adds the exits that force-exit limits still require.
-- Phase 3 (active rebalancing, Curated Module v2 only) withdraws from operators above their target stake. It is off unless `ACTIVE_REBALANCING_ENABLED` is set.
+- Phase 3 (active rebalancing, Curated Module v2 only) withdraws from operators above their target stake, down to that target. The targets count the ETH in transit that the `StakingRouter` would deposit into the module. The phase adds withdrawals only while the ETH in transit is below `ACTIVE_REBALANCING_MAX_ETH_IN_TRANSIT`. The phase is off unless `ACTIVE_REBALANCING_ENABLED` is set.
 - Submits the report through hash consensus. All phases share one per-report limit set by the `OracleReportSanityChecker`.
 
-The iterator reads its parameters from the `OracleDaemonConfig` contract at the report block: `EXIT_ITERATION_CHUNK` and the five `ACTIVE_REBALANCING_*` keys. The module needs the SR phase 2 contracts (WithdrawalsOracle contract version 4, consensus version 7).
+The iterator reads its parameters from the `OracleDaemonConfig` contract at the report block: `EXIT_ITERATION_CHUNK` and the six `ACTIVE_REBALANCING_*` keys. The module needs the SR phase 2 contracts (WithdrawalsOracle contract version 4, consensus version 7).
 
 ### Staking Module Oracle
 

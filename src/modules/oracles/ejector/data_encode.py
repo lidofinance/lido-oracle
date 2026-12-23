@@ -17,6 +17,8 @@ MAX_PWR_AMOUNT = Gwei(MAX_EFFECTIVE_BALANCE_ELECTRA - MIN_ACTIVATION_BALANCE)
 # `amount == 0` encodes a full withdrawal request (FWR).
 FWR_AMOUNT = Gwei(0)
 
+GWEI_PER_ETH = 10**9
+
 
 @dataclass(frozen=True)
 class WithdrawalRequest:
@@ -76,4 +78,8 @@ def validate_requests(requests: list[WithdrawalRequest], max_requests: int) -> N
         if r.amount > MAX_PWR_AMOUNT:
             raise InvalidWithdrawalRequestsError(
                 f'PWR amount {r.amount} for validator {key} exceeds MAX_PWR_AMOUNT {MAX_PWR_AMOUNT}.'
+            )
+        if r.amount > 0 and r.amount % GWEI_PER_ETH != 0:
+            raise InvalidWithdrawalRequestsError(
+                f'PWR amount {r.amount} for validator {key} is not a whole number of ETH.'
             )
