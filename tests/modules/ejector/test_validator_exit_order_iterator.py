@@ -2090,6 +2090,69 @@ class TestInFlightWithdrawals:
         with pytest.raises(StopIteration):
             next(iterator)
 
+    def test_next__validator_skipped_by_forced_exit__no_pwr_after_limit_is_met(self, iterator):
+        # Arrange: the operator must exit one validator. The first one has a PWR in flight, so the FWR goes to
+        # the second. The operator is then within its limit, but the skipped validator gets no PWR either.
+        skipped, exited, free = make_validator(1, 100), make_validator(2, 100), make_validator(3, 500)
+        setup_single_operator(iterator, [skipped, exited, free], force_exit_to=2)
+        iterator.in_flight = InFlightWithdrawals(pwr_amounts={skipped.index: Gwei(1 * ETH)})
+
+        # Act
+        steps = [next(iterator) for _ in range(2)]
+
+        # Assert
+        assert [(step.validator, step.amount) for step in steps] == [(exited, FWR_AMOUNT), (free, Gwei(32 * ETH))]
+
+    def test_next__only_eligible_validator_skipped_by_forced_exit__no_fwr_of_another(self, iterator):
+        # Arrange: operator 1 must exit one of its validators. Its only PWR-eligible one has a PWR in flight and
+        # is skipped. Within the limit again, the operator waits: an FWR needs an operator with nothing eligible.
+        skipped, exited, kept = make_validator(1, 2048), make_validator(2, 32), make_validator(3, 32)
+        other = make_validator(4, 2048)
+        setup_cmv2_operators(iterator, {1: ([skipped, exited, kept], 1), 2: ([other], 3)})
+        iterator.node_operators_stats[gid_of(1)].force_exit_to = 2
+        iterator.in_flight = InFlightWithdrawals(pwr_amounts={skipped.index: Gwei(32 * ETH)})
+
+        # Act
+        steps = [next(iterator) for _ in range(3)]
+
+        # Assert
+        assert [(step.validator, step.amount) for step in steps] == [
+            (exited, FWR_AMOUNT),
+            (other, Gwei(32 * ETH)),
+            (other, Gwei(32 * ETH)),
+        ]
+
+    def test_next__skipped_validator_without_headroom__fwr_of_another_allowed(self, iterator):
+        # Arrange: the PWR in flight leaves the skipped validator at 32 ETH, so nothing is PWR-eligible.
+        skipped, exited, next_one = make_validator(1, 64), make_validator(2, 32), make_validator(3, 32)
+        setup_single_operator(iterator, [skipped, exited, next_one], force_exit_to=2)
+        iterator.in_flight = InFlightWithdrawals(pwr_amounts={skipped.index: Gwei(32 * ETH)})
+
+        # Act
+        steps = [next(iterator) for _ in range(2)]
+
+        # Assert
+        assert [(step.validator, step.amount) for step in steps] == [(exited, FWR_AMOUNT), (next_one, FWR_AMOUNT)]
+
+    def test_next__in_flight_pwr_under_soft_limit__new_pwr_after_limit_is_met(self, iterator):
+        # Arrange: only a forced exit makes a validator wait. The soft limit is met by the FWR of the second one.
+        first, exited = make_validator(1, 100), make_validator(2, 100)
+        setup_single_operator(iterator, [first, exited], soft_exit_to=1)
+        iterator.in_flight = InFlightWithdrawals(pwr_amounts={first.index: Gwei(1 * ETH)})
+
+        # Act
+        steps = [next(iterator) for _ in range(2)]
+
+        # Assert
+        assert [(step.validator, step.amount) for step in steps] == [(exited, FWR_AMOUNT), (first, Gwei(32 * ETH))]
+
+    def test_next__in_flight_pwr_without_forced_exit__new_pwr_allowed(self, iterator):
+        validator = make_validator(1, 100)
+        setup_single_operator(iterator, [validator])
+        iterator.in_flight = InFlightWithdrawals(pwr_amounts={validator.index: Gwei(1 * ETH)})
+
+        assert next(iterator).amount == Gwei(32 * ETH)
+
     @pytest.mark.parametrize(
         ("cl_pending", "activation_offset", "staked"),
         [
@@ -2109,6 +2172,22 @@ class TestInFlightWithdrawals:
         )
 
         assert iterator._is_validator_staked(validator) is staked
+
+
+@pytest.mark.unit
+def test_reset_iterator_data__state_of_previous_report__cleared(iterator):
+    # Arrange: a forced exit skipped one validator.
+    skipped, exited = make_validator(1, 100), make_validator(2, 100)
+    setup_single_operator(iterator, [skipped, exited], force_exit_to=1)
+    iterator.in_flight = InFlightWithdrawals(pwr_amounts={skipped.index: Gwei(1 * ETH)})
+    next(iterator)
+    assert iterator._skipped_by_forced_exit
+
+    # Act
+    iterator._reset_iterator_data()
+
+    # Assert
+    assert iterator._skipped_by_forced_exit == set()
 
 
 @pytest.mark.unit

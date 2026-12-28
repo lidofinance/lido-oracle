@@ -187,6 +187,8 @@ class ValidatorExitIterator:
         self._allocations: dict[ValidatorIndex, _Allocation] = {}
         self._pwr_total = Gwei(0)
         self._fwr_weight = Gwei(0)
+        # Validators whose forced exit waits for a PWR from an earlier report. They get no request in this one.
+        self._skipped_by_forced_exit: set[ValidatorIndex] = set()
         self.module_stats: dict[StakingModuleId, StakingModuleStats] = {}
         self.node_operators_stats: dict[NodeOperatorGlobalIndex, NodeOperatorStats] = {}
         self.exitable_validators: dict[NodeOperatorGlobalIndex, list[LidoValidator]] = {}
@@ -565,6 +567,9 @@ class ValidatorExitIterator:
             pwr = self._pick_pwr_validator(gid)
             if pwr is not None:
                 return pwr
+            if self._has_skipped_pwr_eligible_validator(gid):
+                # An FWR is only for an operator with no PWR-eligible validator, and this one waits for its exit.
+                return None
 
         validator = self._pick_fwr_validator(gid)
         if validator is None:
@@ -578,7 +583,9 @@ class ValidatorExitIterator:
         candidates = [
             validator
             for validator in self.exitable_validators[gid]
-            if self._is_selectable(validator) and self._pwr_headroom(validator) > 0
+            if self._is_selectable(validator)
+            and validator.index not in self._skipped_by_forced_exit
+            and self._pwr_headroom(validator) > 0
         ]
         if not candidates:
             return None
@@ -593,12 +600,24 @@ class ValidatorExitIterator:
     def _pick_fwr_validator(self, gid: NodeOperatorGlobalIndex) -> LidoValidator | None:
         """
         Lowest index first. A validator with a PWR from an earlier report is skipped: the CL rejects
-        an FWR while a PWR for the same validator is unprocessed.
+        an FWR while a PWR for the same validator is unprocessed. If a forced exit skips it, the exit waits for
+        that PWR, so the validator gets no new PWR in this report either.
         """
+        over_force_limit = self._no_force_predicate(self.node_operators_stats[gid]) > 0
         for validator in self.exitable_validators[gid]:
-            if self._is_selectable(validator) and validator.index not in self.in_flight.pwr_amounts:
+            if not self._is_selectable(validator):
+                continue
+            if validator.index not in self.in_flight.pwr_amounts:
                 return validator
+            if over_force_limit:
+                self._skipped_by_forced_exit.add(validator.index)
         return None
+
+    def _has_skipped_pwr_eligible_validator(self, gid: NodeOperatorGlobalIndex) -> bool:
+        return self.module_stats[gid[0]].partial_withdrawals_allowed and any(
+            validator.index in self._skipped_by_forced_exit and self._pwr_headroom(validator) > 0
+            for validator in self.exitable_validators[gid]
+        )
 
     def _is_selectable(self, validator: LidoValidator) -> bool:
         """The CL drops withdrawal requests for validators active for less than SHARD_COMMITTEE_PERIOD."""
