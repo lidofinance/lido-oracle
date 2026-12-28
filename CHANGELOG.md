@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 [comment]: <> (## [Unreleased]&#40;https://github.com/lidofinance/lido-oracle&#41; - 2021-09-15)
 
+## [Unreleased]
+
+### LIP-38: Withdrawals Oracle
+
+### Changed
+- Accounting and ejector load the `TriggerableWithdrawalsBus` through the `LidoLocator` and do not start before the SR phase 2 upgrade.
+- Ejector: reports withdrawal requests to the WithdrawalsOracle (contract version 4, consensus version 7, SR phase 2 contracts): partial withdrawals (PWRs) from `0x02` validators of modules with `partialWithdrawalsAllowed`, full withdrawals (FWRs) otherwise. The report has no `dataFormat` any more, and its size is capped by the contract's `MAX_REQUESTS_PER_REPORT`.
+- Ejector: the exit order runs in two phases: withdrawal queue demand and forced exits.
+- Ejector: a validator that a forced exit skips because of an in-flight partial withdrawal gets no new partial withdrawal in the same report. If it is the operator's only validator that can give a partial withdrawal, the operator gets no full withdrawal instead.
+- Ejector: phase 1 ranks operators by the LIP-38 target stake. A Curated Module v1 operator in a meta group keeps the group weight but no longer counts the Curated Module v2 balance, so the v1 exit order changes.
+- Ejector: Curated Module v1 operators count toward their meta groups only while the `MetaRegistry` allows Curated Module v1 as an external module. A `MetaRegistry` without the module allowlist counts them always.
+- Ejector: a pending consolidation counts toward the target operator's stake only if its source is a Lido validator. A consolidation from an outside validator counts after it lands, because its owner can still cancel it.
+- Ejector: already requested withdrawals come from the CL pending partial withdrawals (after Gloas also those the CL already took for the next execution payload), the EIP-7002 request queue and the `TriggerableWithdrawalsBus`. A queued full withdrawal counts only if the CL processes it: the validator has no pending partials, on the CL or queued ahead of it, and is active for `SHARD_COMMITTEE_PERIOD` by the report state epoch. Otherwise the validator stays in its operator's stake. `ValidatorExitRequest` events and `EXIT_EVENTS_LOOKBACK_WINDOW_IN_SLOTS` are no longer read.
+- Ejector: phase 1 predicts the ETH available by the last arrival of the requested withdrawals as LIP-38 defines it. CL rewards count only for validators the CL sweep skims (`0x01` and `0x02` at the effective-balance cap). Already requested PWRs count, capped at the balance above 32 ETH. A full withdrawal counts at the validator's current balance, without pending top-ups and incoming consolidations. Slashed validators count 0. The horizon no longer adds the sweep delay.
+
+### Added
+- Ejector reads `EXIT_ITERATION_CHUNK` from `OracleDaemonConfig`.
+- Metrics `ejector_withdrawal_requests{type}` and `ejector_partial_withdrawal_gwei_amount`.
+
 ## [8.3.0](https://github.com/lidofinance/lido-oracle/releases/tag/8.3.0) - 2026-11
 
 ### Fixed
