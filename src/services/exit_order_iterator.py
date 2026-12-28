@@ -684,7 +684,7 @@ class ValidatorExitIterator:
             )
             return None
 
-        if self._get_exit_weight(pwr_total, fwr_weight) > self.exit_limit_in_gwei:
+        if pwr_total + fwr_weight > self.exit_limit_in_gwei:
             return None
 
         self._pwr_total = pwr_total
@@ -701,11 +701,6 @@ class ValidatorExitIterator:
         self._decrease_predictable_balance(gid, inbound)
 
         return WithdrawalStep(gid=gid, validator=validator, amount=amount, inbound=inbound)
-
-    @staticmethod
-    def _get_exit_weight(pwr_total: Gwei, fwr_weight: Gwei) -> Gwei:
-        """Same weighing as the VEBO sanity check: PWR amounts are summed and rounded up to whole ETH."""
-        return Gwei(-(-pwr_total // GWEI_PER_ETH) * GWEI_PER_ETH + fwr_weight)
 
     def _get_fwr_weight(self, gid: NodeOperatorGlobalIndex) -> Gwei:
         wc_type = self.module_stats[gid[0]].staking_module.withdrawal_credentials_type
