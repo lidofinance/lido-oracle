@@ -58,8 +58,9 @@ class WithdrawalStep:
     validator: LidoValidator
     # PWR amount taken in this step, or FWR_AMOUNT for a full withdrawal.
     amount: Gwei
-    # ETH the step adds to what the report brings in. An FWR counts the validator's balance
-    # minus the PWRs it replaces, because those were already counted.
+    # ETH the step adds to what the report brings in. An FWR counts the validator's current balance
+    # minus the PWRs it replaces, because those were already counted. Pending top-ups and incoming
+    # consolidations are not on the validator yet, so they do not cover demand.
     inbound: Gwei
 
 
@@ -666,12 +667,14 @@ class ValidatorExitIterator:
             pwr_total = Gwei(self._pwr_total - in_report_pwr)
             fwr_weight = Gwei(self._fwr_weight + self._get_fwr_weight(gid))
             new_amount = FWR_AMOUNT
-            inbound = self._fwr_stake_removed(validator)
+            inbound = Gwei(validator.balance - in_report_pwr)
+            stake_removed = self._fwr_stake_removed(validator)
         else:
             pwr_total = Gwei(self._pwr_total + amount)
             fwr_weight = self._fwr_weight
             new_amount = Gwei(in_report_pwr + amount)
             inbound = amount
+            stake_removed = amount
 
         records = len(self._allocations) + (0 if allocation else 1)
         if records > self.max_exit_requests_per_report:
@@ -698,7 +701,7 @@ class ValidatorExitIterator:
             self.exitable_validators[gid].remove(validator)
             self.node_operators_stats[gid].predictable_validators -= 1
 
-        self._decrease_predictable_balance(gid, inbound)
+        self._decrease_predictable_balance(gid, stake_removed)
 
         return WithdrawalStep(gid=gid, validator=validator, amount=amount, inbound=inbound)
 

@@ -35,7 +35,7 @@ from src.web3py.extensions.lido_validators import (
 )
 from tests.factory.blockstamp import ReferenceBlockStampFactory
 from tests.factory.meta_registry import OperatorGroupFactory
-from tests.factory.no_registry import LidoValidatorFactory, ValidatorStateFactory
+from tests.factory.no_registry import LidoValidatorFactory, PendingDepositFactory, ValidatorStateFactory
 
 
 @pytest.fixture
@@ -2347,7 +2347,7 @@ class TestOperatorStake:
         # Assert
         assert stakes == tuple(Gwei(eth * ETH) for eth in expected_stakes_eth)
 
-    def test_next__fwr_with_incoming_consolidation__inbound_includes_it(self, iterator):
+    def test_next__fwr_with_incoming_consolidation__inbound_excludes_it_but_stake_drops(self, iterator):
         # Arrange: a 32 ETH validator without PWR headroom is the target of a 2016 ETH consolidation from Lido
         validator = LidoValidatorFactory.build(
             index=3,
@@ -2364,12 +2364,34 @@ class TestOperatorStake:
         )
         setup_cmv2_operators(iterator, {1: ([validator], 1)})
         iterator.lido_validator_indices = frozenset({103})
+        stats = iterator.node_operators_stats[gid_of(1)]
+        stats.total_stake = stats.predictable_balance = Gwei(2048 * ETH)
 
         # Act
         step = next(iterator)
 
         # Assert
-        assert (step.validator, step.amount, step.inbound) == (validator, FWR_AMOUNT, 2048 * ETH)
+        assert (step.validator, step.amount, step.inbound) == (validator, FWR_AMOUNT, 32 * ETH)
+        assert (stats.total_stake, stats.predictable_balance) == (0, 0)
+
+    def test_next__fwr_with_pending_topup__inbound_excludes_it_but_stake_drops(self, iterator):
+        # Arrange: a 32 ETH validator without PWR headroom has a 100 ETH top-up in the deposit queue
+        validator = LidoValidatorFactory.build(
+            index=3,
+            balance=Gwei(32 * ETH),
+            validator=make_validator(3, 32).validator,
+            pending_topups=[PendingDepositFactory.build(amount=Gwei(100 * ETH))],
+        )
+        setup_cmv2_operators(iterator, {1: ([validator], 1)})
+        stats = iterator.node_operators_stats[gid_of(1)]
+        stats.total_stake = stats.predictable_balance = Gwei(132 * ETH)
+
+        # Act
+        step = next(iterator)
+
+        # Assert
+        assert (step.validator, step.amount, step.inbound) == (validator, FWR_AMOUNT, 32 * ETH)
+        assert (stats.total_stake, stats.predictable_balance) == (0, 0)
 
     def test_next__fwr_replaces_report_pwrs__counts_only_the_rest(self, iterator):
         # Arrange: PWRs of 32 + 32 + 4 ETH empty the validator to 32 ETH, then an FWR replaces them
