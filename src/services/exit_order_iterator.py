@@ -1,5 +1,4 @@
 import logging
-import math
 from collections import defaultdict
 from dataclasses import dataclass, replace
 from typing import cast
@@ -22,7 +21,6 @@ from src.providers.execution.contracts.curated_staking_module import CuratedStak
 from src.providers.execution.contracts.meta_registry import MetaRegistryContract, OperatorGroup
 from src.services.validator_state import InFlightWithdrawals, LidoValidatorStateService, is_queued_fwr_effective
 from src.types import (
-    EpochNumber,
     Gwei,
     NodeOperatorGlobalIndex,
     ReferenceBlockStamp,
@@ -65,15 +63,6 @@ class WithdrawalStep:
     inbound: Gwei
 
 
-@dataclass(frozen=True)
-class ActiveRebalancingConfig:
-    """LIP-38 Phase 3 parameters from OracleDaemonConfig."""
-
-    rate_limit: Gwei
-    operator_excess_bp: int
-    module_excess_bp: int
-
-
 @dataclass
 class _Allocation:
     gid: NodeOperatorGlobalIndex
@@ -85,7 +74,6 @@ class _Allocation:
 class StakingModuleStats:
     staking_module: StakingModule
     partial_withdrawals_allowed: bool = False
-    is_cm_v2: bool = False
     predictable_balance: Gwei = Gwei(0)
 
 
@@ -144,8 +132,7 @@ class ValidatorExitIterator:
 
     Phase 1 (`__next__`) runs until the caller sees the WQ demand covered.
     Phase 2 (`allocate_forced_exits`) then covers what is left of the forced exits.
-    Phase 3 (`allocate_active_rebalancing`) then moves CMv2 operators above their target stake back toward it.
-    All phases share one per-report exit limit and the cap on records per report.
+    Both phases share one per-report exit limit and the cap on records per report.
 
     Within the selected operator:
     - an operator over its force-exit limit always gets an FWR;
@@ -205,7 +192,6 @@ class ValidatorExitIterator:
         self.exitable_validators: dict[NodeOperatorGlobalIndex, list[LidoValidator]] = {}
         self.staked_validators: dict[NodeOperatorGlobalIndex, list[LidoValidator]] = {}
         self.lido_validator_indices: frozenset[ValidatorIndex] = frozenset()
-        self.first_activation_epoch: dict[NodeOperatorGlobalIndex, EpochNumber] = {}
         self._in_flight_pwr_by_gid: dict[NodeOperatorGlobalIndex, Gwei] | None = None
 
     def _prepare_data_structure(self):
@@ -254,13 +240,6 @@ class ValidatorExitIterator:
             self.exitable_validators[gid] = [
                 v for v in self.staked_validators[gid] if v.index not in self.in_flight.fwr_validators
             ]
-            activation_epochs = [
-                v.validator.activation_epoch
-                for v in validators_list
-                if v.validator.activation_epoch <= self.blockstamp.ref_epoch
-            ]
-            if activation_epochs:
-                self.first_activation_epoch[gid] = EpochNumber(min(activation_epochs))
 
     def _calculate_lido_stats(self):
         # Calculate current stats on CL
@@ -309,7 +288,6 @@ class ValidatorExitIterator:
         self._setup_weights(cm_v2)
         self._setup_meta_connections(cm_v1, cm_v2)
         self.cm_v2_id = cm_v2[0]
-        self.module_stats[self.cm_v2_id].is_cm_v2 = True
 
     def _fetch_curated_modules(self) -> tuple[CMv1, CMv2]:
         cm_v1_modules: list[CMv1] = []
@@ -530,117 +508,24 @@ class ValidatorExitIterator:
             else:
                 return steps
 
-    def allocate_active_rebalancing(self) -> list[WithdrawalStep]:
-        """
-        Phase 3: withdrawals from CMv2 operators above their target stake, while a trigger holds
-        and within ACTIVE_REBALANCING_RATE_LIMIT.
-        """
-        config = self._get_active_rebalancing_config()
-        if config is None:
-            return []
-
-        steps: list[WithdrawalStep] = []
-        rebalanced = Gwei(0)
-        while True:
-            for gid in self._get_over_target_operators(config):
-                pick = self._pick(gid, forced=self._no_force_predicate(self.node_operators_stats[gid]) > 0)
-                if pick is None:
-                    continue
-
-                validator, amount = pick
-                # The stake the step removes; an FWR also takes the validator's incoming balance with it
-                weight = amount if amount != FWR_AMOUNT else self._fwr_stake_removed(validator)
-                if rebalanced + weight > config.rate_limit:
-                    logger.info({'msg': 'Reached the active rebalancing rate limit.', 'limit': config.rate_limit})
-                    return steps
-
-                step = self._allocate(gid, validator, amount)
-                if step is None:
-                    return steps
-
-                rebalanced = Gwei(rebalanced + weight)
-                steps.append(step)
-                break
-            else:
-                return steps
-
-    def _get_active_rebalancing_config(self) -> ActiveRebalancingConfig | None:
-        daemon_config = self.w3.lido_contracts.oracle_daemon_config
-        block = self.blockstamp.block_hash
-        if not daemon_config.active_rebalancing_enabled(block):
-            return None
-        return ActiveRebalancingConfig(
-            rate_limit=Gwei(daemon_config.active_rebalancing_rate_limit_eth(block) * GWEI_PER_ETH),
-            operator_excess_bp=daemon_config.active_rebalancing_operator_excess_bp(block),
-            module_excess_bp=daemon_config.active_rebalancing_module_excess_bp(block),
-        )
-
-    def _get_over_target_operators(self, config: ActiveRebalancingConfig) -> list[NodeOperatorGlobalIndex]:
-        """
-        CMv2 operators above their target stake, furthest above first. Empty while neither the operator-level
-        nor the module-level trigger holds.
-        """
-        participants = self._get_cm_v2_participants()
-        if sum(self.node_operators_stats[gid].weight for gid in participants) == 0:
-            return []
-
-        stakes = self._get_target_stakes(participants)
-        module_stake = sum(current for current, _ in stakes.values())
-        excess = {gid: current - target for gid, (current, target) in stakes.items()}
-
-        operator_trigger = any(
-            current * TOTAL_BASIS_POINTS > target * (TOTAL_BASIS_POINTS + config.operator_excess_bp)
-            for current, target in stakes.values()
-        )
-        module_trigger = (
-            sum(max(0, e) for e in excess.values()) * TOTAL_BASIS_POINTS > module_stake * config.module_excess_bp
-        )
-        if not operator_trigger and not module_trigger:
-            return []
-
-        return sorted(
-            (gid for gid in participants if excess[gid] > 0),
-            key=lambda gid: (-excess[gid], self._lowest_validator_index_predicate(self.node_operators_stats[gid]), gid),
-        )
-
     # --- Target stake ---
     def _get_target_stake_deviations(self) -> dict[NodeOperatorGlobalIndex, float]:
-        """
-        currentStake - targetStake by operator. CMv2 counts only the operators outside the grace period;
-        an operator inside it ranks after every other operator of the module. Other modules use their
-        operators' own stake.
-        """
-        deviations: dict[NodeOperatorGlobalIndex, float] = {}
-        for gid, (current, target) in self._get_target_stakes(self._get_cm_v2_participants()).items():
-            deviations[gid] = current - target
-
+        """currentStake - targetStake by operator, with the target taken from the operator's own module."""
         gids_by_module: dict[StakingModuleId, list[NodeOperatorGlobalIndex]] = defaultdict(list)
-        for gid, no in self.node_operators_stats.items():
-            if no.module_stats.is_cm_v2:
-                deviations.setdefault(gid, -math.inf)
-            else:
-                gids_by_module[gid[0]].append(gid)
+        for gid in self.node_operators_stats:
+            gids_by_module[gid[0]].append(gid)
 
+        deviations: dict[NodeOperatorGlobalIndex, float] = {}
         for gids in gids_by_module.values():
-            for gid, (current, target) in self._get_target_stakes(gids).items():
-                deviations[gid] = current - target
+            current = {gid: self._get_current_stake(gid) for gid in gids}
+            module_stake = sum(current.values())
+            module_weight = sum(self.node_operators_stats[gid].weight for gid in gids)
+            for gid in gids:
+                weight = self.node_operators_stats[gid].weight
+                target = module_stake * weight / module_weight if module_weight else 0
+                deviations[gid] = current[gid] - target
 
         return deviations
-
-    def _get_target_stakes(
-        self, gids: list[NodeOperatorGlobalIndex]
-    ) -> dict[NodeOperatorGlobalIndex, tuple[float, float]]:
-        """(currentStake, targetStake) by operator, with the module stake and weight summed over `gids`."""
-        current = {gid: self._get_current_stake(gid) for gid in gids}
-        module_stake = sum(current.values())
-        module_weight = sum(self.node_operators_stats[gid].weight for gid in gids)
-        return {
-            gid: (
-                current[gid],
-                module_stake * self.node_operators_stats[gid].weight / module_weight if module_weight else 0,
-            )
-            for gid in gids
-        }
 
     def _get_current_stake(self, gid: NodeOperatorGlobalIndex) -> float:
         """Stake after the withdrawals in this report and the PWRs requested in earlier ones."""
@@ -660,19 +545,6 @@ class ValidatorExitIterator:
                 max(0, validator.balance - MIN_ACTIVATION_BALANCE),
             )
         )
-
-    def _get_cm_v2_participants(self) -> list[NodeOperatorGlobalIndex]:
-        """CMv2 operators active for at least ACTIVE_REBALANCING_GRACE_PERIOD_EPOCHS since their first activation."""
-        grace_period_epochs = self.w3.lido_contracts.oracle_daemon_config.active_rebalancing_grace_period_epochs(
-            self.blockstamp.block_hash
-        )
-        return [
-            gid
-            for gid, no in self.node_operators_stats.items()
-            if no.module_stats.is_cm_v2
-            and gid in self.first_activation_epoch
-            and self.blockstamp.ref_epoch - self.first_activation_epoch[gid] >= grace_period_epochs
-        ]
 
     def get_requests(self) -> list[WithdrawalRequest]:
         """The report records, in report order."""

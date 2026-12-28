@@ -81,10 +81,9 @@ Work is divided into frames (~5 hours / 45 epochs):
 - Calculates ETH required for withdrawals and estimates incoming ETH, counting what earlier reports already requested.
 - Phase 1 covers the withdrawal queue demand in `EXIT_ITERATION_CHUNK` steps, ranking operators each step.
 - Phase 2 adds the exits that force-exit limits still require.
-- Phase 3 (active rebalancing, Curated Module v2 only) withdraws from operators above their target stake. It is off unless `ACTIVE_REBALANCING_ENABLED` is set.
-- Submits the report through hash consensus. All phases share one per-report limit set by the `OracleReportSanityChecker`.
+- Submits the report through hash consensus. Both phases share one per-report limit set by the `OracleReportSanityChecker`.
 
-The iterator reads its parameters from the `OracleDaemonConfig` contract at the report block: `EXIT_ITERATION_CHUNK` and the five `ACTIVE_REBALANCING_*` keys. The module needs the SR phase 2 contracts (WithdrawalsOracle contract version 4, consensus version 7).
+The iterator reads `EXIT_ITERATION_CHUNK` from the `OracleDaemonConfig` contract at the report block. The module needs the SR phase 2 contracts (WithdrawalsOracle contract version 4, consensus version 7).
 
 ### Staking Module Oracle
 
@@ -107,7 +106,7 @@ Services and responsibilities:
 - `performance-collector` - pulls duties/attestations from the Consensus client and writes processed data to Postgres. Also needs an Execution client (`EXECUTION_CLIENT_URI`): after EIP-7732 a blockstamp's execution anchor is an EL block hash that only the Execution client can resolve into a block.
 - `performance-web` - serves performance data from Postgres over HTTP for staking-module oracles.
 - `accounting-oracle` - reports protocol accounting data, withdrawals, bunker-related values and extra data.
-- `ejector-oracle` - reports the withdrawal requests needed for withdrawal demand, forced exits and Curated Module v2 rebalancing.
+- `ejector-oracle` - reports the withdrawal requests needed for withdrawal demand and forced exits.
 - `csm-oracle` / `csm-0x02-oracle` / `cm-oracle` - staking-module reporters:
   - read EL/CL/Keys API data (`EXECUTION_CLIENT_URI`, `CONSENSUS_CLIENT_URI`, `KEYS_API_URI`)
   - query the performance API via `PERFORMANCE_COLLECTOR_URI` (in compose: `http://performance-web:9020/`)

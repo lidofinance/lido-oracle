@@ -1,4 +1,3 @@
-import math
 from collections import Counter
 from unittest.mock import Mock
 
@@ -53,7 +52,6 @@ def iterator(web3):
     )
     it.w3.lido_contracts.validators_exit_bus_oracle.get_max_requests_per_report = Mock(return_value=500)
     it.w3.lido_contracts.oracle_daemon_config.exit_iteration_chunk_eth = Mock(return_value=32)
-    it.w3.lido_contracts.oracle_daemon_config.active_rebalancing_grace_period_epochs = Mock(return_value=0)
     it.w3.lido_contracts.staking_router.is_partial_withdrawals_allowed = Mock(return_value=False)
     it.w3.lido_contracts.triggerable_withdrawals_bus.get_unprocessed_intents = Mock(return_value=[])
     it.w3.cc.get_state_view = Mock(return_value=Mock(pending_partial_withdrawals=[]))
@@ -357,10 +355,10 @@ def test_allocate_forced_exits__below_target__returns_empty(iterator):
     assert forced == [], "No forced exits needed when validators are below target"
 
 
-def set_operators(iterator, module_id, operators, *, is_cm_v2=False):
+def set_operators(iterator, module_id, operators):
     """Operators given as {no_id: (stake_eth, weight)}, with no validators behind them."""
     sm = make_staking_module(module_id)
-    ms = StakingModuleStats(staking_module=sm, is_cm_v2=is_cm_v2)
+    ms = StakingModuleStats(staking_module=sm)
     iterator.module_stats[sm.id] = ms
     for no_id, (stake_eth, weight) in operators.items():
         gid = (sm.id, NodeOperatorId(no_id))
@@ -371,7 +369,6 @@ def set_operators(iterator, module_id, operators, *, is_cm_v2=False):
             weight=float(weight),
         )
         iterator.exitable_validators[gid] = []
-        iterator.first_activation_epoch[gid] = EpochNumber(0)
     return sm.id
 
 
@@ -418,22 +415,19 @@ class TestTargetStakeDeviations:
             (sm2, 4): -200 * 10**9,
         }
 
-    def test_get_target_stake_deviations__cm_v2_grace_period__excluded_and_ranked_last(self, iterator):
-        # Arrange: operator 3 activated 10 epochs ago, inside a 100-epoch grace period. The others share
-        # 400 + 100 = 500 ETH → target 250.
-        sm_id = set_operators(iterator, 2, {1: (400, 1), 2: (100, 1), 3: (1000, 1)}, is_cm_v2=True)
-        iterator.first_activation_epoch[(sm_id, 3)] = EpochNumber(iterator.blockstamp.ref_epoch - 10)
-        iterator.w3.lido_contracts.oracle_daemon_config.active_rebalancing_grace_period_epochs = Mock(return_value=100)
+    def test_get_target_stake_deviations__cm_v2_operator_without_stake__counts_toward_target(self, iterator):
+        # Arrange: 400 + 200 + 0 = 600 ETH over three equal weights → target 200 each
+        sm_id = set_operators(iterator, 2, {1: (400, 1), 2: (200, 1), 3: (0, 1)})
 
         # Act
         deviations = iterator._get_target_stake_deviations()
 
         # Assert
-        assert deviations == {(sm_id, 1): 150 * 10**9, (sm_id, 2): -150 * 10**9, (sm_id, 3): -math.inf}
+        assert deviations == {(sm_id, 1): 200 * 10**9, (sm_id, 2): 0, (sm_id, 3): -200 * 10**9}
 
     def test_get_target_stake_deviations__cm_v2_in_flight_pwr__counted_out_of_stake(self, iterator):
         # Arrange: operator 1 holds 400 ETH with 300 ETH already requested as PWRs → 100/100
-        sm_id = set_operators(iterator, 2, {1: (400, 1), 2: (100, 1)}, is_cm_v2=True)
+        sm_id = set_operators(iterator, 2, {1: (400, 1), 2: (100, 1)})
         validator = make_validator(1, 400)
         iterator.exitable_validators[(sm_id, 1)] = [validator]
         iterator.staked_validators[(sm_id, 1)] = [validator]
@@ -442,26 +436,25 @@ class TestTargetStakeDeviations:
         # Act / Assert
         assert iterator._get_target_stake_deviations() == {(sm_id, 1): 0, (sm_id, 2): 0}
 
-    @pytest.mark.parametrize(
-        ("grace_period_epochs", "expected_no_id"),
-        [
-            pytest.param(100, 2, id="new_operator_in_grace__ranked_last"),
-            pytest.param(0, 1, id="no_grace__largest_excess_first"),
-        ],
-    )
-    def test_next__cm_v2_new_operator__grace_period_decides_order(self, iterator, grace_period_epochs, expected_no_id):
-        # Arrange: operator 1 holds 1000 ETH but activated 10 epochs ago; operator 2 holds 100 ETH
-        setup_cmv2_operators(iterator, {1: ([make_validator(1, 1000)], 1), 2: ([make_validator(2, 100)], 1)})
-        iterator.first_activation_epoch[gid_of(1)] = EpochNumber(iterator.blockstamp.ref_epoch - 10)
-        iterator.w3.lido_contracts.oracle_daemon_config.active_rebalancing_grace_period_epochs = Mock(
-            return_value=grace_period_epochs
-        )
+    def test_get_target_stake_deviations__in_flight_pwr_above_balance__capped_per_validator(self, iterator):
+        # Arrange: a 100 ETH PWR in flight on a 40 ETH validator brings in only 8 ETH: 432 vs 432 ETH
+        small = make_validator(2, 40)
+        setup_cmv2_operators(iterator, {1: ([make_validator(1, 400), small], 1), 2: ([make_validator(3, 432)], 1)})
+        iterator.in_flight = InFlightWithdrawals(pwr_amounts={small.index: Gwei(100 * ETH)})
+
+        # Act / Assert
+        assert iterator._get_target_stake_deviations() == {gid_of(1): 0, gid_of(2): 0}
+
+    def test_next__cm_v2_newly_activated_operator__ranked_by_stake(self, iterator):
+        # Arrange: operator 1 has just become selectable and holds the largest stake
+        new = make_validator(1, 1000, activation_epoch=selectable_bound(iterator) - 1)
+        setup_cmv2_operators(iterator, {1: ([new], 1), 2: ([make_validator(2, 100)], 1)})
 
         # Act
         step = next(iterator)
 
         # Assert
-        assert step.gid == gid_of(expected_no_id)
+        assert step.gid == gid_of(1)
 
 
 @pytest.mark.unit
@@ -1120,7 +1113,7 @@ class TestDecreaseAffectedStake:
         """A CMv2 exit does not reach the CMv1 operators of the group: their stake is their own."""
         sm_v2 = make_staking_module(2)
         sm_v1 = make_staking_module(1)
-        ms_v2 = StakingModuleStats(staking_module=sm_v2, is_cm_v2=True)
+        ms_v2 = StakingModuleStats(staking_module=sm_v2)
         ms_v1 = StakingModuleStats(staking_module=sm_v1)
 
         no_int = make_node_operator(10, sm_v2)
@@ -1159,7 +1152,7 @@ class TestDecreaseAffectedStake:
         """A CMv1 exit lowers the external stake share of the group's CMv2 operators, by weight."""
         sm_v2 = make_staking_module(2)
         sm_v1 = make_staking_module(1)
-        ms_v2 = StakingModuleStats(staking_module=sm_v2, is_cm_v2=True)
+        ms_v2 = StakingModuleStats(staking_module=sm_v2)
         ms_v1 = StakingModuleStats(staking_module=sm_v1)
 
         no_ext = make_node_operator(20, sm_v1)
@@ -1265,7 +1258,7 @@ class TestDecreaseAffectedStake:
         """When all internal NO weights are 0, their stake decreases by operator share."""
         sm_v2 = make_staking_module(2)
         sm_v1 = make_staking_module(1)
-        ms_v2 = StakingModuleStats(staking_module=sm_v2, is_cm_v2=True)
+        ms_v2 = StakingModuleStats(staking_module=sm_v2)
         ms_v1 = StakingModuleStats(staking_module=sm_v1)
 
         no_ext = make_node_operator(20, sm_v1)
@@ -1303,7 +1296,7 @@ class TestDecreaseAffectedStake:
         sm_v1 = make_staking_module(1)
         sm_v2 = make_staking_module(2)
         ms_v1 = StakingModuleStats(staking_module=sm_v1)
-        ms_v2 = StakingModuleStats(staking_module=sm_v2, is_cm_v2=True)
+        ms_v2 = StakingModuleStats(staking_module=sm_v2)
 
         no_ext = make_node_operator(20, sm_v1)
         no_int = make_node_operator(10, sm_v2)
@@ -1360,15 +1353,11 @@ class TestProcessGroupUnfulfilled:
 @pytest.mark.unit
 class TestFinalizeAndReportLimits:
     def test_finalize_cm_v1_and_cm_v2_stats__sets_cm_v2_id(self, iterator):
-        """_finalize_cm_v1_and_cm_v2_stats records the cm_v2 module id and marks only that module as CMv2."""
+        """_finalize_cm_v1_and_cm_v2_stats records the cm_v2 module id."""
         sm_v1 = make_staking_module(1)
         sm_v2 = make_staking_module(2)
         cm_v1 = (sm_v1.id, Mock())
         cm_v2 = (sm_v2.id, Mock())
-        iterator.module_stats = {
-            sm_v1.id: StakingModuleStats(staking_module=sm_v1),
-            sm_v2.id: StakingModuleStats(staking_module=sm_v2),
-        }
 
         iterator._fetch_curated_modules = Mock(return_value=(cm_v1, cm_v2))
         iterator._setup_weights = Mock()
@@ -1377,8 +1366,6 @@ class TestFinalizeAndReportLimits:
         iterator._finalize_cm_v1_and_cm_v2_stats()
 
         assert iterator.cm_v2_id == sm_v2.id
-        assert iterator.module_stats[sm_v2.id].is_cm_v2
-        assert not iterator.module_stats[sm_v1.id].is_cm_v2
         iterator._setup_weights.assert_called_once_with(cm_v2)
         iterator._setup_meta_connections.assert_called_once_with(cm_v1, cm_v2)
 
@@ -2186,7 +2173,7 @@ class TestReportExitLimit:
 CMV2_ID = StakingModuleId(2)
 
 
-def setup_cmv2_operators(iterator, operators, *, partial_allowed=True, first_activation_epoch=0):
+def setup_cmv2_operators(iterator, operators, *, partial_allowed=True):
     """
     CMv2 operators given as {no_id: (validators, weight)}. Each operator's stake is the sum of its
     validator balances, with no external stake and no pending deposits.
@@ -2196,14 +2183,12 @@ def setup_cmv2_operators(iterator, operators, *, partial_allowed=True, first_act
     ms = StakingModuleStats(
         staking_module=sm,
         partial_withdrawals_allowed=partial_allowed,
-        is_cm_v2=True,
         predictable_balance=total,
     )
     iterator.module_stats = {sm.id: ms}
     iterator.node_operators_stats = {}
     iterator.exitable_validators = {}
     iterator.staked_validators = {}
-    iterator.first_activation_epoch = {}
     for no_id, (validators, weight) in operators.items():
         gid = (sm.id, NodeOperatorId(no_id))
         stake = Gwei(sum(int(v.balance) for v in validators))
@@ -2217,19 +2202,8 @@ def setup_cmv2_operators(iterator, operators, *, partial_allowed=True, first_act
         )
         iterator.exitable_validators[gid] = sorted(validators, key=lambda v: v.index)
         iterator.staked_validators[gid] = list(iterator.exitable_validators[gid])
-        iterator.first_activation_epoch[gid] = EpochNumber(first_activation_epoch)
     iterator.cm_v2_id = sm.id
     iterator.total_lido_predictable_balance = total
-
-
-def enable_rebalancing(iterator, *, rate_limit_eth=10_000, operator_bp=1_000, module_bp=100_000, grace_epochs=0):
-    """module_bp=100_000 keeps the module-level trigger off: excess can never exceed 10x the module stake."""
-    daemon_config = iterator.w3.lido_contracts.oracle_daemon_config
-    daemon_config.active_rebalancing_enabled = Mock(return_value=True)
-    daemon_config.active_rebalancing_rate_limit_eth = Mock(return_value=rate_limit_eth)
-    daemon_config.active_rebalancing_operator_excess_bp = Mock(return_value=operator_bp)
-    daemon_config.active_rebalancing_module_excess_bp = Mock(return_value=module_bp)
-    daemon_config.active_rebalancing_grace_period_epochs = Mock(return_value=grace_epochs)
 
 
 def gid_of(no_id):
@@ -2237,148 +2211,13 @@ def gid_of(no_id):
 
 
 @pytest.mark.unit
-class TestActiveRebalancing:
-    def test_allocate_active_rebalancing__disabled__no_requests_and_no_other_keys_read(self, iterator):
-        # Arrange
-        setup_cmv2_operators(iterator, {1: ([make_validator(1, 400)], 1), 2: ([make_validator(2, 100)], 1)})
-        enable_rebalancing(iterator)
-        daemon_config = iterator.w3.lido_contracts.oracle_daemon_config
-        daemon_config.active_rebalancing_enabled = Mock(return_value=False)
-
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert steps == []
-        assert iterator.get_requests() == []
-        daemon_config.active_rebalancing_rate_limit_eth.assert_not_called()
-
-    def test_allocate_active_rebalancing__operator_trigger__pwr_until_within_threshold(self, iterator):
-        # Arrange: equal weights, stakes 400/100/100, target 200 each, operator threshold 10%.
-        # After k chunks of 32 ETH the trigger is 3 * (400 - 32k) > 1.1 * (600 - 32k), true for k <= 8.
-        validator = make_validator(1, 400)
-        setup_cmv2_operators(
-            iterator,
-            {1: ([validator], 1), 2: ([make_validator(2, 100)], 1), 3: ([make_validator(3, 100)], 1)},
-        )
-        enable_rebalancing(iterator, operator_bp=1_000)
-
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert len(steps) == 9
-        assert {step.gid for step in steps} == {gid_of(1)}
-        assert [(r.key_index, r.amount) for r in iterator.get_requests()] == [(validator.lido_id.index, 288 * ETH)]
-
-    def test_allocate_active_rebalancing__module_trigger__pwr_until_within_threshold(self, iterator):
-        # Arrange: operator trigger off, module threshold 20%.
-        # Sum of excess (600 - 64k) / 3 > 0.2 * (600 - 32k) holds for k <= 5.
-        setup_cmv2_operators(
-            iterator,
-            {1: ([make_validator(1, 400)], 1), 2: ([make_validator(2, 100)], 1), 3: ([make_validator(3, 100)], 1)},
-        )
-        enable_rebalancing(iterator, operator_bp=1_000_000, module_bp=2_000)
-
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert len(steps) == 6
-        assert sum(step.amount for step in steps) == 192 * ETH
-
-    def test_allocate_active_rebalancing__small_deviation__dormant(self, iterator):
-        # Arrange: 210/200/200, target 203.33, excess 3.3% of target and 1.1% of the module.
-        setup_cmv2_operators(
-            iterator,
-            {1: ([make_validator(1, 210)], 1), 2: ([make_validator(2, 200)], 1), 3: ([make_validator(3, 200)], 1)},
-        )
-        enable_rebalancing(iterator, operator_bp=1_000, module_bp=2_000)
-
-        # Act / Assert
-        assert iterator.allocate_active_rebalancing() == []
-
-    def test_allocate_active_rebalancing__rate_limit__stops_before_exceeding(self, iterator):
-        # Arrange: three 32 ETH chunks fit into 100 ETH, the fourth does not.
-        setup_cmv2_operators(
-            iterator,
-            {1: ([make_validator(1, 400)], 1), 2: ([make_validator(2, 100)], 1), 3: ([make_validator(3, 100)], 1)},
-        )
-        enable_rebalancing(iterator, rate_limit_eth=100)
-
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert [step.amount for step in steps] == [Gwei(32 * ETH)] * 3
-
-    def test_allocate_active_rebalancing__fwr__weighs_validator_balance_against_rate_limit(self, iterator):
-        # Arrange: no PWRs in the module, so FWRs from the lowest index. One 200 ETH FWR fits into 399 ETH,
-        # a second one does not, although the operator is still above its target.
-        low, high = make_validator(3, 200), make_validator(5, 200)
-        setup_cmv2_operators(
-            iterator,
-            {1: ([high, low], 1), 2: ([make_validator(6, 100)], 1), 3: ([make_validator(7, 100)], 1)},
-            partial_allowed=False,
-        )
-        enable_rebalancing(iterator, rate_limit_eth=399)
-
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert [(step.validator, step.amount) for step in steps] == [(low, FWR_AMOUNT)]
-
-    @pytest.mark.parametrize(
-        ("rate_limit_eth", "expected_fwrs"),
-        [
-            pytest.param(320, 0, id="incoming_balance_above_limit"),
-            pytest.param(3000, 1, id="second_fwr_above_limit"),
-        ],
-    )
-    def test_allocate_active_rebalancing__fwr_with_incoming_consolidation__weighs_stake_it_removes(
-        self, iterator, rate_limit_eth, expected_fwrs
-    ):
-        # Arrange: operator 1 holds two 32 ETH validators, each the target of a 2016 ETH consolidation
-        # from a Lido validator. Neither has PWR headroom, and an FWR exits the incoming balance too:
-        # 2048 ETH of stake each.
-        validators = [
-            LidoValidatorFactory.build(
-                index=index,
-                balance=Gwei(32 * ETH),
-                validator=make_validator(index, 32).validator,
-                consolidating_as_target=[
-                    ConsolidationRequest(
-                        source_index=100 + index,
-                        target_index=index,
-                        amount=Gwei(2016 * ETH),
-                        source_withdrawable_epoch=EpochNumber(0),
-                    )
-                ],
-            )
-            for index in (3, 5)
-        ]
-        setup_cmv2_operators(iterator, {1: (validators, 1), 2: ([], 1), 3: ([], 1)})
-        iterator.lido_validator_indices = frozenset({103, 105})
-        stake = Gwei(2 * 2048 * ETH)
-        iterator.node_operators_stats[gid_of(1)].total_stake = stake
-        iterator.node_operators_stats[gid_of(1)].predictable_balance = stake
-        enable_rebalancing(iterator, rate_limit_eth=rate_limit_eth)
-
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert [(step.validator, step.amount) for step in steps] == [(validators[0], FWR_AMOUNT)] * expected_fwrs
-
-    def test_allocate_active_rebalancing__fwr_skipped_by_cl_partial__validator_stays_in_stake(self, iterator):
+class TestOperatorStake:
+    def test_prepare_validator_stats__fwr_skipped_by_cl_partial__validator_stays_in_stake(self, iterator):
         # Arrange: A's 1000 ETH validator has a 100 ETH CL partial pending and a queued FWR, which the CL
-        # skips while the partial is pending. A and B both hold 900 ETH of stake, so neither is over target.
-        a, b = make_validator(1, 1000), make_validator(2, 900)
-        setup_cmv2_operators(iterator, {1: ([], 1), 2: ([], 1)})
-        iterator.w3.lido_validators.get_lido_validators_by_node_operators = Mock(
-            return_value={gid_of(1): [a], gid_of(2): [b]}
-        )
+        # skips while the partial is pending. Its other 900 ETH stay in stake.
+        a = make_validator(1, 1000)
+        setup_cmv2_operators(iterator, {1: ([], 1)})
+        iterator.w3.lido_validators.get_lido_validators_by_node_operators = Mock(return_value={gid_of(1): [a]})
         iterator.lvs.get_in_flight_withdrawals = Mock(
             return_value=InFlightWithdrawals(
                 pwr_amounts={a.index: Gwei(100 * ETH)},
@@ -2389,13 +2228,8 @@ class TestActiveRebalancing:
         )
         iterator._prepare_validator_stats()
         iterator._calculate_current_cl_balance()
-        enable_rebalancing(iterator, rate_limit_eth=320, operator_bp=100)
 
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert steps == []
+        # Act / Assert
         assert iterator._get_current_stake(gid_of(1)) == Gwei(900 * ETH)
         assert iterator.exitable_validators[gid_of(1)] == []
 
@@ -2408,7 +2242,7 @@ class TestActiveRebalancing:
             pytest.param(True, (968 + 2048, 1000), id="lido_source__moves_stake"),
         ],
     )
-    def test_allocate_active_rebalancing__incoming_consolidation__counts_only_lido_sources(
+    def test_calculate_current_cl_balance__incoming_consolidation__counts_only_lido_sources(
         self, iterator, source_is_lido, expected_stakes_eth
     ):
         # Arrange: A and B hold 1000 ETH each. A 2048 ETH source consolidates into A's 32 ETH validator.
@@ -2438,236 +2272,80 @@ class TestActiveRebalancing:
         )
         iterator.lvs.get_in_flight_withdrawals = Mock(return_value=InFlightWithdrawals())
         iterator._prepare_validator_stats()
-        iterator._calculate_current_cl_balance()
-        enable_rebalancing(iterator, rate_limit_eth=640)
 
         # Act
+        iterator._calculate_current_cl_balance()
         stakes = tuple(iterator._get_current_stake(gid_of(no_id)) for no_id in (1, 2))
-        steps = iterator.allocate_active_rebalancing()
 
         # Assert
         assert stakes == tuple(Gwei(eth * ETH) for eth in expected_stakes_eth)
-        assert bool(steps) == source_is_lido
 
-    def test_allocate_active_rebalancing__fwr_replaces_report_pwrs__counts_only_the_rest(self, iterator):
-        # Arrange: operator 1 has one 100 ETH validator, operators 2 and 3 no stake. PWRs of 32 + 32 + 4 ETH
-        # empty it to 32 ETH, then an FWR replaces them: 100 ETH of rebalancing in total, within 120.
-        validator = make_validator(1, 100)
-        setup_cmv2_operators(iterator, {1: ([validator], 1), 2: ([], 1), 3: ([], 1)})
-        enable_rebalancing(iterator, rate_limit_eth=120)
+    def test_next__fwr_with_incoming_consolidation__inbound_includes_it(self, iterator):
+        # Arrange: a 32 ETH validator without PWR headroom is the target of a 2016 ETH consolidation from Lido
+        validator = LidoValidatorFactory.build(
+            index=3,
+            balance=Gwei(32 * ETH),
+            validator=make_validator(3, 32).validator,
+            consolidating_as_target=[
+                ConsolidationRequest(
+                    source_index=103,
+                    target_index=3,
+                    amount=Gwei(2016 * ETH),
+                    source_withdrawable_epoch=EpochNumber(0),
+                )
+            ],
+        )
+        setup_cmv2_operators(iterator, {1: ([validator], 1)})
+        iterator.lido_validator_indices = frozenset({103})
 
         # Act
-        steps = iterator.allocate_active_rebalancing()
+        step = next(iterator)
+
+        # Assert
+        assert (step.validator, step.amount, step.inbound) == (validator, FWR_AMOUNT, 2048 * ETH)
+
+    def test_next__fwr_replaces_report_pwrs__counts_only_the_rest(self, iterator):
+        # Arrange: PWRs of 32 + 32 + 4 ETH empty the validator to 32 ETH, then an FWR replaces them
+        validator = make_validator(1, 100)
+        setup_cmv2_operators(iterator, {1: ([validator], 1)})
+
+        # Act
+        steps = [next(iterator) for _ in range(4)]
 
         # Assert
         assert [step.amount for step in steps] == [32 * ETH, 32 * ETH, 4 * ETH, FWR_AMOUNT]
+        assert [step.inbound for step in steps] == [32 * ETH, 32 * ETH, 4 * ETH, 32 * ETH]
         assert [(r.key_index, r.amount) for r in iterator.get_requests()] == [(validator.lido_id.index, FWR_AMOUNT)]
-
-    def test_allocate_active_rebalancing__operator_over_force_exit_limit__fwr_not_pwr(self, iterator):
-        # Arrange: operator 1 must exit one of its two 400 ETH validators; it gets an FWR on the lowest index.
-        low, high = make_validator(3, 400), make_validator(5, 400)
-        setup_cmv2_operators(
-            iterator,
-            {1: ([high, low], 1), 2: ([make_validator(6, 100)], 1), 3: ([make_validator(7, 100)], 1)},
-        )
-        iterator.node_operators_stats[gid_of(1)].force_exit_to = 1
-        enable_rebalancing(iterator, rate_limit_eth=400)
-
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert (steps[0].validator, steps[0].amount) == (low, FWR_AMOUNT)
-
-    def test_allocate_active_rebalancing__forced_operator_with_in_flight_pwr__waits(self, iterator):
-        # Arrange: operator 1 must exit its only validator, which has a PWR in flight.
-        validator = make_validator(1, 400)
-        setup_cmv2_operators(
-            iterator,
-            {1: ([validator], 1), 2: ([make_validator(2, 100)], 1), 3: ([make_validator(3, 100)], 1)},
-        )
-        iterator.node_operators_stats[gid_of(1)].force_exit_to = 0
-        iterator.in_flight = InFlightWithdrawals(pwr_amounts={validator.index: Gwei(10 * ETH)})
-        enable_rebalancing(iterator)
-
-        # Act / Assert
-        assert iterator.allocate_active_rebalancing() == []
-
-    def test_allocate_active_rebalancing__in_flight_pwr_above_balance__capped_per_validator(self, iterator):
-        # Arrange: a 100 ETH PWR in flight on a 40 ETH validator brings in only 8 ETH, so operator 1 holds
-        # 432 ETH against 440 ETH: within a 10% threshold. Uncapped, 340 vs 440 would trigger operator 2.
-        small = make_validator(2, 40)
-        setup_cmv2_operators(iterator, {1: ([make_validator(1, 400), small], 1), 2: ([make_validator(3, 440)], 1)})
-        iterator.in_flight = InFlightWithdrawals(pwr_amounts={small.index: Gwei(100 * ETH)})
-        enable_rebalancing(iterator, operator_bp=1_000)
-
-        # Act / Assert
-        assert iterator.allocate_active_rebalancing() == []
-
-    def test_allocate_active_rebalancing__shared_report_limit__stops_phase(self, iterator):
-        # Arrange: the shared per-report limit leaves room for two 32 ETH chunks.
-        setup_cmv2_operators(
-            iterator,
-            {1: ([make_validator(1, 400)], 1), 2: ([make_validator(2, 100)], 1), 3: ([make_validator(3, 100)], 1)},
-        )
-        enable_rebalancing(iterator)
-        iterator.exit_limit_in_gwei = Gwei(64 * ETH)
-
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert len(steps) == 2
-
-    def test_allocate_active_rebalancing__in_flight_pwr__counted_out_of_current_stake(self, iterator):
-        # Arrange: 400 ETH minus 300 ETH already in flight leaves 100/100/100.
-        validator = make_validator(1, 400)
-        setup_cmv2_operators(
-            iterator,
-            {1: ([validator], 1), 2: ([make_validator(2, 100)], 1), 3: ([make_validator(3, 100)], 1)},
-        )
-        iterator.in_flight = InFlightWithdrawals(pwr_amounts={validator.index: Gwei(300 * ETH)})
-        enable_rebalancing(iterator)
-
-        # Act / Assert
-        assert iterator.allocate_active_rebalancing() == []
-
-    def test_allocate_active_rebalancing__operator_in_grace_period__excluded(self, iterator):
-        # Arrange: the 400 ETH operator activated 10 epochs ago, inside a 100-epoch grace period.
-        setup_cmv2_operators(
-            iterator,
-            {1: ([make_validator(1, 400)], 1), 2: ([make_validator(2, 100)], 1), 3: ([make_validator(3, 100)], 1)},
-        )
-        iterator.first_activation_epoch[gid_of(1)] = EpochNumber(iterator.blockstamp.ref_epoch - 10)
-        enable_rebalancing(iterator, grace_epochs=100)
-
-        # Act / Assert
-        assert iterator.allocate_active_rebalancing() == []
-
-    def test_allocate_active_rebalancing__grace_period_elapsed__operator_targeted(self, iterator):
-        # Arrange: exactly the grace period since the first activation.
-        setup_cmv2_operators(
-            iterator,
-            {1: ([make_validator(1, 400)], 1), 2: ([make_validator(2, 100)], 1), 3: ([make_validator(3, 100)], 1)},
-        )
-        iterator.first_activation_epoch[gid_of(1)] = EpochNumber(iterator.blockstamp.ref_epoch - 100)
-        enable_rebalancing(iterator, grace_epochs=100)
-
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert steps and {step.gid for step in steps} == {gid_of(1)}
-
-    def test_allocate_active_rebalancing__operator_without_activation__excluded(self, iterator):
-        # Arrange: an operator with no activated validator is in the grace period by definition.
-        setup_cmv2_operators(
-            iterator,
-            {1: ([make_validator(1, 400)], 1), 2: ([make_validator(2, 100)], 1), 3: ([make_validator(3, 100)], 1)},
-        )
-        del iterator.first_activation_epoch[gid_of(1)]
-        enable_rebalancing(iterator)
-
-        # Act / Assert
-        assert iterator.allocate_active_rebalancing() == []
-
-    def test_allocate_active_rebalancing__weights__target_follows_weight(self, iterator):
-        # Arrange: weights 3/1, stakes 300/100 are exactly on target; 200/200 puts operator 2 100 ETH above.
-        setup_cmv2_operators(iterator, {1: ([make_validator(1, 200)], 3), 2: ([make_validator(2, 200)], 1)})
-        enable_rebalancing(iterator)
-
-        # Act
-        steps = iterator.allocate_active_rebalancing()
-
-        # Assert
-        assert steps and {step.gid for step in steps} == {gid_of(2)}
-
-    def test_allocate_active_rebalancing__non_cmv2_operator__never_targeted(self, iterator):
-        # Arrange: a CMv1 operator far above any target is outside Phase 3.
-        setup_cmv2_operators(iterator, {1: ([make_validator(1, 100)], 1), 2: ([make_validator(2, 100)], 1)})
-        cm_v1 = make_staking_module(1, wc_type=2)
-        cm_v1_gid = (cm_v1.id, NodeOperatorId(9))
-        iterator.module_stats[cm_v1.id] = StakingModuleStats(staking_module=cm_v1, partial_withdrawals_allowed=True)
-        iterator.node_operators_stats[cm_v1_gid] = NodeOperatorStats(
-            node_operator=make_node_operator(9, cm_v1),
-            module_stats=iterator.module_stats[cm_v1.id],
-            total_stake=Gwei(1000 * ETH),
-        )
-        iterator.exitable_validators[cm_v1_gid] = [make_validator(9, 1000)]
-        iterator.first_activation_epoch[cm_v1_gid] = EpochNumber(0)
-        enable_rebalancing(iterator)
-
-        # Act / Assert
-        assert iterator.allocate_active_rebalancing() == []
-
-
-@pytest.mark.unit
-class TestFirstActivationEpoch:
-    def test_prepare_validator_stats__mixed_activations__earliest_activated_epoch(self, iterator):
-        # Arrange
-        ref_epoch = iterator.blockstamp.ref_epoch
-        gid_active, gid_pending = (CMV2_ID, NodeOperatorId(1)), (CMV2_ID, NodeOperatorId(2))
-        iterator.w3.lido_validators.get_lido_validators_by_node_operators = Mock(
-            return_value={
-                gid_active: [
-                    make_validator(1, 32, activation_epoch=ref_epoch - 10),
-                    make_validator(2, 32, activation_epoch=ref_epoch - 50),
-                    make_validator(3, 32, activation_epoch=FAR_FUTURE_EPOCH),
-                ],
-                gid_pending: [make_validator(4, 32, activation_epoch=FAR_FUTURE_EPOCH)],
-            }
-        )
-
-        # Act
-        iterator._prepare_validator_stats()
-
-        # Assert
-        assert iterator.first_activation_epoch == {gid_active: ref_epoch - 50}
 
 
 @pytest.mark.unit
 class TestPhasesShareReportLimit:
-    def test_all_phases__one_report_limit__phase_3_gets_what_phases_1_and_2_left(self, iterator):
-        # Arrange: CMv2 operators 400/100/100 ETH with equal weights (target 200 each).
-        a1 = make_validator(1, 400)
-        setup_cmv2_operators(
-            iterator,
-            {1: ([a1], 1), 2: ([make_validator(2, 100)], 1), 3: ([make_validator(3, 100)], 1)},
-        )
-        # A 0x01 module operator that must exit both of its validators.
-        sm1 = make_staking_module(1, wc_type=1)
-        forced = make_node_operator(9, sm1)
-        f1, f2 = make_validator(11, 32, wc=ETH1_WC), make_validator(12, 32, wc=ETH1_WC)
-        forced_gid = (sm1.id, forced.id)
-        ms1 = StakingModuleStats(staking_module=sm1, predictable_balance=Gwei(64 * ETH))
-        iterator.module_stats[sm1.id] = ms1
-        iterator.node_operators_stats[forced_gid] = NodeOperatorStats(
-            node_operator=forced,
-            module_stats=ms1,
-            predictable_validators=2,
-            predictable_balance=Gwei(64 * ETH),
-            total_stake=Gwei(64 * ETH),
+    def test_both_phases__one_report_limit__phase_2_gets_what_phase_1_left(self, iterator):
+        # Arrange: a 0x01 module operator must exit all three validators; the limit fits two 32 ETH FWRs
+        sm = make_staking_module(1, wc_type=1)
+        operator = make_node_operator(9, sm)
+        validators = [make_validator(index, 32, wc=ETH1_WC) for index in (11, 12, 13)]
+        stake = Gwei(96 * ETH)
+        ms = StakingModuleStats(staking_module=sm, predictable_balance=stake)
+        gid = (sm.id, operator.id)
+        iterator.module_stats[sm.id] = ms
+        iterator.node_operators_stats[gid] = NodeOperatorStats(
+            node_operator=operator,
+            module_stats=ms,
+            predictable_validators=3,
+            predictable_balance=stake,
+            total_stake=stake,
             force_exit_to=0,
         )
-        iterator.exitable_validators[forced_gid] = [f1, f2]
-        iterator.first_activation_epoch[forced_gid] = EpochNumber(0)
-        iterator.total_lido_predictable_balance = Gwei(iterator.total_lido_predictable_balance + 64 * ETH)
-        # FWR of a 0x01 module weighs 32 ETH, a PWR its amount: 160 ETH fits two FWRs and three 32 ETH PWRs.
-        iterator.exit_limit_in_gwei = Gwei(160 * ETH)
-        enable_rebalancing(iterator, operator_bp=1_000)
+        iterator.exitable_validators[gid] = list(validators)
+        iterator.total_lido_predictable_balance = stake
+        iterator.exit_limit_in_gwei = Gwei(64 * ETH)
 
         # Act
         phase_1 = next(iterator)
         phase_2 = iterator.allocate_forced_exits()
-        phase_3 = iterator.allocate_active_rebalancing()
 
         # Assert
-        assert (phase_1.validator, phase_1.amount) == (f1, FWR_AMOUNT), "a forced operator ranks first in phase 1"
-        assert [(s.validator, s.amount) for s in phase_2] == [(f2, FWR_AMOUNT)]
-        # The trigger alone would allow 9 chunks; the 96 ETH left under the shared limit allow 3.
-        assert [(s.validator, s.amount) for s in phase_3] == [(a1, Gwei(32 * ETH))] * 3
-        assert [(r.key_index, r.amount) for r in iterator.get_requests()] == [
-            (f1.lido_id.index, FWR_AMOUNT),
-            (f2.lido_id.index, FWR_AMOUNT),
-            (a1.lido_id.index, 96 * ETH),
-        ]
+        assert (phase_1.validator, phase_1.amount) == (validators[0], FWR_AMOUNT)
+        assert [(s.validator, s.amount) for s in phase_2] == [(validators[1], FWR_AMOUNT)]
+        assert [r.key_index for r in iterator.get_requests()] == [v.lido_id.index for v in validators[:2]]
