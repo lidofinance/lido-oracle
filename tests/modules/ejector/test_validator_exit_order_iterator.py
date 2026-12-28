@@ -2211,24 +2211,12 @@ class TestShardCommitteePeriod:
 
 @pytest.mark.unit
 class TestReportExitLimit:
-    @pytest.mark.parametrize(
-        ("pwr_total", "fwr_weight", "expected"),
-        [
-            pytest.param(Gwei(1), Gwei(0), Gwei(1 * ETH), id="dust_rounds_up"),
-            pytest.param(Gwei(32 * ETH + 1), Gwei(0), Gwei(33 * ETH), id="above_whole_eth_rounds_up"),
-            pytest.param(Gwei(32 * ETH), Gwei(2048 * ETH), Gwei(2080 * ETH), id="pwr_plus_fwr"),
-            pytest.param(Gwei(2**24 * ETH + 1), Gwei(0), Gwei((2**24 + 1) * ETH), id="exact_beyond_float_precision"),
-        ],
-    )
-    def test_get_exit_weight__pwr_rounded_up_to_whole_eth(self, pwr_total, fwr_weight, expected):
-        assert ValidatorExitIterator._get_exit_weight(pwr_total, fwr_weight) == expected
-
-    def test_pwr_limit__rounded_weight_fits__next_chunk_stops(self, iterator):
+    def test_pwr_limit__fractional_amounts_fill_it_exactly__next_chunk_stops(self, iterator):
         setup_single_operator(iterator, [make_validator(1, 200)])
-        iterator.chunk = Gwei(int(32.5 * ETH))
+        iterator.chunk = Gwei(int(16.5 * ETH))
         iterator.exit_limit_in_gwei = Gwei(33 * ETH)
 
-        assert next(iterator).amount == Gwei(int(32.5 * ETH))
+        assert [next(iterator).amount for _ in range(2)] == [Gwei(int(16.5 * ETH))] * 2
         with pytest.raises(StopIteration):
             next(iterator)
 
