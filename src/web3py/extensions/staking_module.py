@@ -84,6 +84,9 @@ class StakingModuleContracts(Module):
         liveness_threshold_bp = self.params.get_liveness_threshold(curve_id, blockstamp.block_hash)
         return CurveParams(perf_coeffs, perf_leeway_data, reward_share_data, strikes_params, liveness_threshold_bp)
 
+    def get_fee_share_discount(self, no_id: NodeOperatorId, blockstamp: BlockStamp) -> int:
+        return 0
+
     def _load_contracts(self) -> None:
         last_error = None
 

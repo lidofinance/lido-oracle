@@ -206,6 +206,8 @@ class Distribution:
             log_operator.performance_coefficients = curve_params.perf_coeffs
             liveness_threshold = curve_params.liveness_threshold_bp / TOTAL_BASIS_POINTS
 
+            fee_share_discount_bp = self.w3.staking_module.get_fee_share_discount(no_id, blockstamp)
+
             # Sort from biggest to smallest balance and by index from oldest to newest.
             active_validators.sort(
                 key=lambda v: (-min(v.validator.effective_balance, MAX_EFFECTIVE_BALANCE_ELECTRA), v.index)
@@ -213,7 +215,9 @@ class Distribution:
             numbered_validators = enumerate(active_validators, 1)
             for key_number, validator in numbered_validators:
                 key_performance_threshold = max(network_perf - curve_params.perf_leeway_data.get_for(key_number), 0)
-                key_reward_share = curve_params.reward_share_data.get_for(key_number)
+                key_reward_share = self.calc_discounted_reward_share(
+                    curve_params.reward_share_data.get_for(key_number), fee_share_discount_bp
+                )
 
                 duties = self.state.get_validator_duties(frame, validator.index)
 
@@ -348,6 +352,10 @@ class Distribution:
         if was_active_whole_frame and attestation.perf < liveness_threshold:
             return 2
         return 1
+
+    @staticmethod
+    def calc_discounted_reward_share(base_reward_share: float, fee_share_discount_bp: int) -> float:
+        return base_reward_share * ((TOTAL_BASIS_POINTS - fee_share_discount_bp) / TOTAL_BASIS_POINTS)
 
     @staticmethod
     def calc_rewards_distribution_in_frame(

@@ -1134,6 +1134,7 @@ def test_calculate_distribution_in_frame(
     # Mocking the data from EL
     w3 = Mock(spec=Web3StakingModule, staking_module=Mock(spec=StakingModuleContracts))
     w3.staking_module.get_curve_params = mocked_curve_params
+    w3.staking_module.get_fee_share_discount = Mock(return_value=0)
 
     frame = (EpochNumber(0), EpochNumber(31))
     state = State(*frame, epochs_per_frame=32)
@@ -1805,6 +1806,7 @@ def test_calculate_distribution_in_frame_assigns_keys_by_sorted_order():
             liveness_threshold_bp=0,
         )
     )
+    w3.staking_module.get_fee_share_discount = Mock(return_value=0)
 
     distribution = Distribution(w3, converter=..., state=make_state())
     distribution._get_network_performance = Mock(return_value=0.9)
@@ -1911,6 +1913,7 @@ def test_distribution__validator_slashed_only_in_child_state__counted_without_st
             liveness_threshold_bp=0,
         )
     )
+    w3.staking_module.get_fee_share_discount = Mock(return_value=0)
     state = State(*frame, epochs_per_frame=32)
     state.data = {
         frame: NetworkDuties(
@@ -2106,6 +2109,7 @@ class TestCalculateDistributionInFrameStrikes:
     @pytest.mark.unit
     def test_calculate_distribution_in_frame__bad_performance_whole_frame__frame_strikes_carry_two(self, validator):
         w3 = Mock(spec=Web3StakingModule, staking_module=Mock())
+        w3.staking_module.get_fee_share_discount = Mock(return_value=0)
         w3.staking_module.get_curve_params = Mock(
             return_value=CurveParams(
                 strikes_params=...,
@@ -2150,6 +2154,7 @@ class TestCalculateDistributionInFrameStrikes:
         other_validator.validator.exit_epoch = EpochNumber(100)
         liveness_threshold_bp_by_no_id = {NodeOperatorId(1): 2000, NodeOperatorId(2): 500}
         w3 = Mock(spec=Web3StakingModule, staking_module=Mock())
+        w3.staking_module.get_fee_share_discount = Mock(return_value=0)
         w3.staking_module.get_curve_params = Mock(
             side_effect=lambda no_id, _: CurveParams(
                 strikes_params=...,
@@ -2194,6 +2199,7 @@ class TestCalculateDistributionInFrameStrikes:
         self, validator
     ):
         w3 = Mock(spec=Web3StakingModule, staking_module=Mock())
+        w3.staking_module.get_fee_share_discount = Mock(return_value=0)
         w3.staking_module.get_curve_params = Mock(
             return_value=CurveParams(
                 strikes_params=...,
