@@ -23,3 +23,15 @@ def test_cs_parameters_registry(cs_params_contract, caplog):
         ],
         caplog,
     )
+
+
+@pytest.mark.skip("Enable after Modules Phase-2 upgrade")
+@pytest.mark.integration
+def test_cs_parameters_registry_liveness_threshold(cs_params_contract, caplog):
+    check_contract(
+        cs_params_contract,
+        [
+            ("get_liveness_threshold", [1, 'latest'], make_checker(int)),
+        ],
+        caplog,
+    )

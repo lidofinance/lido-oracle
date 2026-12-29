@@ -71,6 +71,7 @@ class CurveParams:
     perf_leeway_data: KeyNumberValueIntervalList
     reward_share_data: KeyNumberValueIntervalList
     strikes_params: StrikesParams
+    liveness_threshold_bp: int
 
 
 class CSParametersRegistryContract(ContractInterface):
@@ -147,3 +148,21 @@ class CSParametersRegistryContract(ContractInterface):
             }
         )
         return StrikesParams(*resp)
+
+    @lru_cache()
+    def get_liveness_threshold(
+        self,
+        curve_id: int,
+        block_identifier: BlockIdentifier,
+    ) -> int:
+        """Returns liveness threshold in basis points for a given curve id"""
+
+        resp = self.functions.getLivenessThreshold(curve_id).call(block_identifier=block_identifier)
+        logger.info(
+            {
+                "msg": f"Call `getLivenessThreshold({curve_id})`.",
+                "value": resp,
+                "block_identifier": repr(block_identifier),
+            }
+        )
+        return resp

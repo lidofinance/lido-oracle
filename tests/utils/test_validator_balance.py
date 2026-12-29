@@ -90,6 +90,26 @@ class TestGetPredictableFullInboundBalance:
         # Assert
         assert result == Gwei(56 * ETH)
 
+    @pytest.mark.parametrize(
+        ("sources", "expected_eth"),
+        [
+            pytest.param(None, 32 + 10 + 20, id="no_filter__counts_all"),
+            pytest.param({1}, 32 + 10, id="filter__counts_listed_sources"),
+            pytest.param(set(), 32, id="empty_filter__counts_none"),
+        ],
+    )
+    def test_full_inbound_balance__source_filter__counts_only_listed_sources(self, sources, expected_eth):
+        # Arrange
+        incoming = [_incoming_consolidation(10), _incoming_consolidation(20)]
+        incoming[1] = ConsolidationRequest(
+            source_index=3, target_index=2, amount=incoming[1].amount, source_withdrawable_epoch=EpochNumber(0)
+        )
+        validator = _validator(32, compounding=True, incoming=incoming)
+        # Act
+        result = get_predictable_full_inbound_balance(validator, sources)
+        # Assert
+        assert result == Gwei(expected_eth * ETH)
+
     def test_full_inbound_balance__is_not_capped_by_max_effective_balance(self):
         # Arrange — 0x01 validator topped up far past its 32 ETH cap
         validator = _validator(32, topups=[_topup(100)])
