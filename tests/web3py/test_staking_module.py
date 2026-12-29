@@ -175,12 +175,14 @@ def test_get_curve_params(w3: Web3StakingModule, blockstamp):
     mock_perf_leeway = Mock()
     mock_reward_share = Mock()
     mock_strikes_params = Mock()
+    mock_liveness_threshold = 2500
 
     w3.staking_module.accounting.get_bond_curve_id = Mock(return_value=curve_id)
     w3.staking_module.params.get_performance_coefficients = Mock(return_value=mock_perf_coeffs)
     w3.staking_module.params.get_performance_leeway_data = Mock(return_value=mock_perf_leeway)
     w3.staking_module.params.get_reward_share_data = Mock(return_value=mock_reward_share)
     w3.staking_module.params.get_strikes_params = Mock(return_value=mock_strikes_params)
+    w3.staking_module.params.get_liveness_threshold = Mock(return_value=mock_liveness_threshold)
 
     result = w3.staking_module.get_curve_params(no_id, blockstamp)
 
@@ -189,12 +191,14 @@ def test_get_curve_params(w3: Web3StakingModule, blockstamp):
     assert result.perf_leeway_data is mock_perf_leeway
     assert result.reward_share_data is mock_reward_share
     assert result.strikes_params is mock_strikes_params
+    assert result.liveness_threshold_bp == mock_liveness_threshold
 
     w3.staking_module.accounting.get_bond_curve_id.assert_called_once_with(no_id, BLOCK_HASH)
     w3.staking_module.params.get_performance_coefficients.assert_called_once_with(curve_id, BLOCK_HASH)
     w3.staking_module.params.get_performance_leeway_data.assert_called_once_with(curve_id, BLOCK_HASH)
     w3.staking_module.params.get_reward_share_data.assert_called_once_with(curve_id, BLOCK_HASH)
     w3.staking_module.params.get_strikes_params.assert_called_once_with(curve_id, BLOCK_HASH)
+    w3.staking_module.params.get_liveness_threshold.assert_called_once_with(curve_id, BLOCK_HASH)
 
 
 @pytest.mark.unit
